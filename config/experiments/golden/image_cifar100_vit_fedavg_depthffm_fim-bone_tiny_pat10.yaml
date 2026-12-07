@@ -1,0 +1,55 @@
+_base_ : ['../base_ffm.yaml']
+
+# CP-1 golden configuration: Fed-HeLLo bone (depthffm_fim), tiny and deterministic.
+# Identical to experiments/cifar100_vit_lora/depthffm_fim/...-bone_noniid-pat_10_dir-noprior-s50-e50.yaml
+# except the lines marked TINY. Used only by tests/golden/capture.py and tests/test_regression.py.
+
+############## base differential #############
+num_users: 10             # TINY (paper 100); pathological needs num_users * pat_num_cls >= 100 classes
+num_selected_users: 4     # TINY (paper 10)
+round: 3                  # TINY (paper 500)
+tau: 1
+batch_size: 8             # TINY (paper 128); with 16 samples per client = 2 local steps
+optimizer: adamw
+local_lr: 0.01
+local_momentum: 0.5
+decay_weight: 0.99
+global_momentum: 0.9
+########### base differential ends ###########
+
+lr_scheduler_type: linear
+lr_step_size: 1
+optimizer_weight_decay: 0.0
+
+method: ffm_fedavg
+attack: None
+defend: None
+# Model
+model: google/vit-base-patch16-224-in21k
+peft: lora
+
+model_heterogeneity: depthffm_fim
+heterogeneous_group: [1/3, 1/3, 1/3]
+lora_layer: 12
+heterogeneous_group0_lora: 6
+heterogeneous_group1_lora: 9
+heterogeneous_group2_lora: 12
+layer_prob: [1/9, 1/9, 1/9, 2/27, 2/27, 1/27, 1/27, 1/27, 2/27, 1/9, 1/9, 1/9]
+
+# Dataset configure
+data_type: image
+dataset: cifar100
+iid: 0
+noniid_type: pathological
+pat_num_cls: 10
+partition_mode: dir
+
+########### fim params ##############
+# TINY: the FIM branch runs when t > fim_prior_epoch-1 and t % fim_every_iter == 0,
+# so rounds 0 and 1 use the bone prior and round 2 uses the FIM (paper: 50 / 50).
+fim_every_iter: 2
+fim_prior_epoch: 1
+
+########### golden capture only (read by tests/golden/capture.py, ignored by the engine) ###########
+golden_samples_per_client: 16   # first 16 indices (sorted) of each client's normal partition
+golden_test_samples: 64         # first 64 test images
