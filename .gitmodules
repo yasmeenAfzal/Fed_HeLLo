@@ -1,0 +1,3 @@
+[submodule "third_party/Fed-PLoRA"]
+	path = third_party/Fed-PLoRA
+	url = https://github.com/TNI-playground/Fed-PLoRA.git
