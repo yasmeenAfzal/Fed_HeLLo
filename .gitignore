@@ -26,3 +26,4 @@ pretrained_model/*
 
 # FedPRISM golden capture scratch dirs
 tests/golden/*_run/
+tests/golden/*_tensors.pt

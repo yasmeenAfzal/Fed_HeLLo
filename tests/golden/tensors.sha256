@@ -1,0 +1,2 @@
+f73a81a3189e91741597347a526745c5fa4787275fd310ea7eea0d55d7d2ba9f  tests/golden/fedhello_bone_cpu_tensors.pt
+fd6237140fd52927e0143ffd3c263074eb06dd1bcf529159a0ed8d3091c941fc  tests/golden/fedhello_bone_gpu_tensors.pt
