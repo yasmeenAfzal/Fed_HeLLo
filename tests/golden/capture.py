@@ -46,6 +46,8 @@ DEFAULT_CONFIG = 'experiments/golden/image_cifar100_vit_fedavg_depthffm_fim-bone
 def parse():
     p = argparse.ArgumentParser()
     p.add_argument('--config_name', default=DEFAULT_CONFIG, help='relative to config/, as in main.py')
+    p.add_argument('--engine', choices=['fedhello', 'fedprism'], default='fedhello',
+                   help="fedhello: ffm_fedavg_depthffm_fim (golden); fedprism: ffm_prism (CP-8 equivalence)")
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--precision', choices=['no', 'fp16'], default='no',
                    help="accelerate mixed precision; 'fp16' reproduces accelerate_single_gpu.yaml")
@@ -76,7 +78,12 @@ def main():
     from accelerate.logging import get_logger
     import logging
 
-    import algorithms.engine.ffm_fedavg_depthffm_fim as E
+    if cli.engine == 'fedhello':
+        import algorithms.engine.ffm_fedavg_depthffm_fim as E
+        run_engine = lambda a: E.ffm_fedavg_depthffm_fim(a)
+    else:
+        import algorithms.engine.ffm_prism as E
+        run_engine = lambda a: E.ffm_prism(a)
 
     # ------------------------------------------------------------------ args, exactly as main.py builds them
     config = Config.fromfile(str(REPO / 'config' / cli.config_name))
@@ -150,22 +157,29 @@ def main():
 
     E.load_partition = load_partition
 
-    class LocalUpdate(E.LocalUpdate):
-        def lora_tuning(self, model, ldr_train, args, client_index, client_real_id, round, hete_group_id):
-            r = R(round)
-            if state['round'] != round:
-                state['round'] = round
-                r['rng_after_selection'] = rng_hashes()
-                r['block_ids_list'] = [[int(x) for x in b] for b in args.block_ids_list]
-                r['rank_list'] = copy.deepcopy(getattr(args, 'rank_list', None))
-                r['local_lr'] = float(args.local_lr)
-            out_ = super().lora_tuning(model, ldr_train, args, client_index, client_real_id, round, hete_group_id)
-            r['selected'].append(int(client_real_id))
-            r['losses'].append(None if out_[1] is None else float(out_[1]))
-            r['no_weight_lora'].append(sorted(int(x) for x in out_[2]))
-            return out_
+    def recording(base):
+        """Subclass ``base`` so that its first lora_tuning call of a round records the round state."""
+        class Recording(base):
+            def lora_tuning(self, model, ldr_train, args, client_index, client_real_id, round, hete_group_id):
+                r = R(round)
+                if state['round'] != round:
+                    state['round'] = round
+                    r['rng_after_selection'] = rng_hashes()
+                    r['block_ids_list'] = [[int(x) for x in b] for b in args.block_ids_list]
+                    r['rank_list'] = copy.deepcopy(getattr(args, 'rank_list', None))
+                    r['local_lr'] = float(args.local_lr)
+                out_ = super().lora_tuning(model, ldr_train, args, client_index, client_real_id, round, hete_group_id)
+                r['selected'].append(int(client_real_id))
+                r['losses'].append(None if out_[1] is None else float(out_[1]))
+                r['no_weight_lora'].append(sorted(int(x) for x in out_[2]))
+                return out_
+        Recording.__name__ = base.__name__
+        return Recording
 
-    E.LocalUpdate = LocalUpdate
+    E.LocalUpdate = recording(E.LocalUpdate)
+    # The fedprism engine trains with LocalUpdateExactFreeze when fix_freeze_match is on.
+    if hasattr(E, 'LocalUpdateExactFreeze'):
+        E.LocalUpdateExactFreeze = recording(E.LocalUpdateExactFreeze)
 
     OrigFIM = E.FIMCalculator
 
@@ -197,8 +211,17 @@ def main():
             return g
         return agg
 
-    E.average_lora_depthfl = wrap_agg(E.average_lora_depthfl)
-    E.weighted_average_lora_depthfl = wrap_agg(E.weighted_average_lora_depthfl)
+    if cli.engine == 'fedhello':
+        E.average_lora_depthfl = wrap_agg(E.average_lora_depthfl)
+        E.weighted_average_lora_depthfl = wrap_agg(E.weighted_average_lora_depthfl)
+    else:
+        orig_prism = E.prism_average_lora
+
+        def prism_agg(*a, **k):
+            g, diag = orig_prism(*a, **k)
+            wrap_agg(lambda: g)()
+            return g, diag
+        E.prism_average_lora = prism_agg
 
     orig_test_vit = E.test_vit
 
@@ -220,11 +243,11 @@ def main():
     random.seed(args.seed)
 
     t0 = time.time()
-    best, metric_keys = E.ffm_fedavg_depthffm_fim(args)
+    best, metric_keys = run_engine(args)
     elapsed = time.time() - t0
 
     rec['meta'] = {
-        'engine': 'ffm_fedavg_depthffm_fim',
+        'engine': cli.engine,
         'config_name': cli.config_name,
         'config_sha': sha((REPO / 'config' / cli.config_name).read_bytes()),
         'seed': cli.seed,

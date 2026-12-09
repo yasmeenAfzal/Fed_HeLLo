@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 MODES = ('eq3', 'hajek', 'ht', 'adaptive')
-_PURPOSES = {'allocation': 1, 'probe': 2, 'fisher': 3, 'test': 99}
+_PURPOSES = {'allocation': 1, 'probe': 2, 'fisher': 3, 'schedule': 4, 'test': 99}
 
 
 # ---------------------------------------------------------------------------------------------- utilities

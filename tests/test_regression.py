@@ -37,7 +37,10 @@ def runs(tmp_path_factory):
     which = _which()
     golden = GOLDEN_DIR / f'fedhello_bone_{which}'
     if not Path(str(golden) + '.json').exists():
-        pytest.skip(f'no golden {golden}.json yet (capture it first, see tests/golden/capture.py)')
+        msg = f'no golden {golden}.json yet (capture it first, see tests/golden/capture.py)'
+        if os.environ.get('FEDPRISM_GOLDEN'):
+            pytest.fail(msg)   # a requested comparison must never pass by skipping
+        pytest.skip(msg)
     g = json.loads(Path(str(golden) + '.json').read_text())
     out = tmp_path_factory.mktemp('regression') / f'rerun_{which}'
     env = dict(os.environ)

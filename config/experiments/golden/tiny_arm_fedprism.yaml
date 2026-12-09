@@ -1,0 +1,12 @@
+_base_ : ['./image_cifar100_vit_fedavg_depthffm_fim-bone_tiny_pat10.yaml']
+
+# CP-8 engine smoke test (tiny): arm fedprism as in CP-10, same schedule and fix flags for every arm.
+method: fedprism
+round: 4
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+weighting: uniform
+prism_schedule: private
+fix_lr_decay: true
+fix_freeze_match: true
