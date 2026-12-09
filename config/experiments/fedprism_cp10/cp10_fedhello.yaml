@@ -1,4 +1,6 @@
 _base_ : ['./cp10_base_cifar100_bone_pat10_roc631.yaml']
+# Seed-0 CP-10 run (2026-12-09, no validation hold-out). Kept as the record of that run; new runs use the
+# configs in main/, budget_3_6_12/, k5/ and r500/.
 # CP-10 arm 3: Fed-HeLLo (bone prior + FIM allocation, plain average), same fix flags and schedule.
 prism_alloc: fedhello
 prism_agg: eq3

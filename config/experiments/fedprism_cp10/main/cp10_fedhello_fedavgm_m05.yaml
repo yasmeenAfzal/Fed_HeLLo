@@ -1,0 +1,9 @@
+_base_ : ['./setting.yaml']
+# Arm: Fed-HeLLo + FedAvgM, momentum 0.5, server_lr 0.5 = 1 - momentum (fixed a priori, not tuned):
+# v = 0.5 v + delta, theta += 0.5 v, so the long-run step equals plain averaging.
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform
+server_momentum: 0.5
+server_lr: 0.5

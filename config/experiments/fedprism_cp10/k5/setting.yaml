@@ -1,0 +1,3 @@
+# CP-10b Margin setting (b): 5 clients per round instead of 10; everything else as main.
+_base_ : ['../main/setting.yaml']
+num_selected_users: 5

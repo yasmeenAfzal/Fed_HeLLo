@@ -1,13 +1,16 @@
 #!/bin/bash
-# CP-10: FedPRISM vs Fed-HeLLo, CIFAR-100 bone pat-10, RoC 6:3:1, 100 clients / 10 per round, seed 0, 100 rounds.
-# One array job, one task per arm:
-#   0 fedprism   1 fedprism_nokalman   2 fedhello   3 fedhello_fedavgm
-# All arms: fix_freeze_match on, fix_lr_decay off, prism_schedule private (same clients every round).
-# Submit from the repo root, on branch fedprism:
-#   sbatch scripts/sbatch/cp10_arms.sbatch                 # env defaults to fedhello
-#   sbatch --array=2 scripts/sbatch/cp10_arms.sbatch       # re-run a single arm
-# Compare afterwards (login node is fine, it only reads JSONL):
-#   python scripts/analysis/compare_cp10.py log/cp10_<array_job_id>
+# CP-10 / CP-10b: FedPRISM vs Fed-HeLLo, CIFAR-100 bone pat-10, RoC 6:3:1, fix_freeze_match on, fix_lr_decay off,
+# prism_schedule private, fp16. One array job, one task per arm:
+#   0 fedprism   1 fedprism_nokalman   2 fedhello   3 fedhello_fedavgm_m05   4 fedhello_fedavgm_m09
+# Parameters (environment, via --export=ALL,...):
+#   SETTING  main (default) | budget_3_6_12 | k5 | r500      -> config/experiments/fedprism_cp10/<SETTING>/
+#   SEED     0 (default), 1, 2, ...
+#   ENV_NAME fedhello (default)
+# Examples (from the repo root, branch fedprism):
+#   sbatch --export=ALL,SETTING=main,SEED=1 --array=0-4 scripts/sbatch/cp10_arms.sbatch
+#   sbatch --export=ALL,SETTING=r500,SEED=0 --array=0-4 --time=2-00:00:00 scripts/sbatch/cp10_arms.sbatch
+# Logs are linked under log/cp10_<array_job_id>_seed<SEED>/<SETTING>/<arm>. Compare afterwards:
+#   python scripts/analysis/compare_cp10.py log/cp10_*
 # Resume is not implemented yet (deferred): a task that hits the time limit must be re-run from round 0.
 #SBATCH --job-name=fedprism-cp10
 #SBATCH --account=afzya097
@@ -17,17 +20,19 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
 #SBATCH --time=12:00:00
-#SBATCH --array=0-3
+#SBATCH --array=0-4
 #SBATCH --signal=USR1@600
 #SBATCH --output=cp10_%A_%a.out
 #SBATCH --error=cp10_%A_%a.err
 
 set -uo pipefail
-ENV_NAME="${1:-fedhello}"
-ARMS=(fedprism fedprism_nokalman fedhello fedhello_fedavgm)
+ENV_NAME="${ENV_NAME:-fedhello}"
+SETTING="${SETTING:-main}"
+SEED="${SEED:-0}"
+ARMS=(fedprism fedprism_nokalman fedhello fedhello_fedavgm_m05 fedhello_fedavgm_m09)
 ARM="${ARMS[$SLURM_ARRAY_TASK_ID]}"
-CONFIG="experiments/fedprism_cp10/cp10_${ARM}.yaml"
-SEED=0
+CONFIG="experiments/fedprism_cp10/${SETTING}/cp10_${ARM}.yaml"
+[ -f "config/$CONFIG" ] || { echo "!! config/$CONFIG not found (SETTING=$SETTING)"; exit 2; }
 
 source /projects/sciences/computing/afzya097/anaconda3/etc/profile.d/conda.sh
 conda activate "$ENV_NAME"
@@ -37,7 +42,7 @@ export HF_HOME=/projects/sciences/computing/afzya097/hf_cache
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 
 cd "$SLURM_SUBMIT_DIR"
-echo "== array job $SLURM_ARRAY_JOB_ID task $SLURM_ARRAY_TASK_ID ($ARM) on $SLURMD_NODENAME, $(date)"
+echo "== array job $SLURM_ARRAY_JOB_ID task $SLURM_ARRAY_TASK_ID: $ARM, setting $SETTING, seed $SEED, on $SLURMD_NODENAME, $(date)"
 echo "== repo: $(git rev-parse HEAD) on $(git rev-parse --abbrev-ref HEAD)"
 git status --short
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
@@ -46,13 +51,14 @@ python -c "import sys, torch, transformers, peft, accelerate, datasets, numpy, s
 ACC_CFG=accelerate_single_gpu.yaml    # the fp16 single-GPU config the August runs and the CP-1 golden used
 [ -f "$ACC_CFG" ] || { echo "!! $ACC_CFG not found in the repo root"; exit 2; }
 
+export FEDPRISM_RUN_TAG="job${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}_seed${SEED}"
 OUT="cp10_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.out"
 echo "== run $CONFIG, seed $SEED"
 accelerate launch --config_file "$ACC_CFG" main.py --config_name "$CONFIG" --seed "$SEED"
 RC=$?
 
 RUN_DIR=$(grep -m1 '^\[PRISM\] run_dir ' "$OUT" | awk '{print $3}')
-RES="log/cp10_${SLURM_ARRAY_JOB_ID}"
+RES="log/cp10_${SLURM_ARRAY_JOB_ID}_seed${SEED}/${SETTING}"
 mkdir -p "$RES"
 if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
   ln -sfn "$RUN_DIR" "$RES/$ARM"

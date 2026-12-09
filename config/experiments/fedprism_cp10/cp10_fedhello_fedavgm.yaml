@@ -1,4 +1,7 @@
 _base_ : ['./cp10_base_cifar100_bone_pat10_roc631.yaml']
+# Seed-0 CP-10 run (2026-12-09, no validation hold-out; this arm diverged). Kept as the record of that run;
+# replaced by fedhello_fedavgm_m05 and _m09 (server_lr = 1 - momentum). New runs use the
+# configs in main/, budget_3_6_12/, k5/ and r500/.
 # CP-10 arm 4: Fed-HeLLo + FedAvgM (server momentum 0.9, server lr 1.0): v = 0.9 v + delta, theta += v.
 prism_alloc: fedhello
 prism_agg: eq3

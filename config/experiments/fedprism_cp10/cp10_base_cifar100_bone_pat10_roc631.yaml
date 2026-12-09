@@ -1,4 +1,5 @@
 _base_ : ['../cifar100_vit_lora/depthffm_fim/image_cifar100_vit_fedavg_depthffm_fim-6_9_12-bone_noniid-pat_10_dir-noprior-s50-e50.yaml']
+# Shared by the seed-0 CP-10 configs in this folder and, through main/setting.yaml, by every CP-10b setting.
 
 # CP-10 shared setting (Yasmeen's decisions, 2026-12-09). Every arm inherits this file and changes only the
 # keys listed in its own file. Differences from the Fed-HeLLo paper config above are marked CP-10.

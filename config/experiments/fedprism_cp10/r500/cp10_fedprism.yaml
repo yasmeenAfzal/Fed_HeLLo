@@ -1,0 +1,6 @@
+_base_ : ['./setting.yaml']
+# Arm: FedPRISM (PRISM allocation, adaptive estimator, Kalman). Other PRISM settings: engine defaults.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+weighting: uniform

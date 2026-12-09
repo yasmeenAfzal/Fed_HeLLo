@@ -22,6 +22,10 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
   server_momentum, server_lr   FedAvgM on the aggregated LoRA update (0 = off)
   fix_lr_decay, fix_freeze_match   bug-fix flags (§0.6), default off; same value for every arm
   prism_out        run directory for the JSONL logs (default: <log_path>/prism)
+  prism_val_holdout  number of CIFAR-100 training images held out as a validation set (0 = off). The set is
+                   stratified (equal count per class), drawn from the ORIGINAL training indices with a fixed
+                   generator (seed 0, purpose 'validation'), so it is the same for every arm and every seed. It is
+                   removed before load_partition runs; val_acc is logged in eval.jsonl next to test_acc.
 """
 import copy
 import os
@@ -49,8 +53,71 @@ PRISM_DEFAULTS = dict(
     prism_eps=0.05, prism_beta=0.9, prism_beta_agg=0.9, prism_kmin=0.2, prism_trust=2.0, prism_q_rate=0.05,
     prism_kalman_coast=False, prism_contributor_rule='uploaded', prism_schedule='global',
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
+    prism_val_holdout=0,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
+
+
+VAL_HOLDOUT_SEED = 0   # fixed on purpose: the validation set must not change with the run seed
+
+
+def holdout_indices(labels, n_holdout, n_classes):
+    """Stratified, fixed hold-out: n_holdout / n_classes images of each class, chosen from the ORIGINAL training
+    indices with make_generator(VAL_HOLDOUT_SEED, 0, 'validation'). Returns a sorted index array."""
+    labels = np.asarray(labels)
+    if n_holdout % n_classes:
+        raise ValueError(f'prism_val_holdout ({n_holdout}) must be a multiple of the class count ({n_classes})')
+    per = n_holdout // n_classes
+    g = make_generator(VAL_HOLDOUT_SEED, 0, 'validation')
+    out = []
+    for c in range(n_classes):
+        idx = np.flatnonzero(labels == c)
+        if len(idx) < per:
+            raise ValueError(f'class {c} has only {len(idx)} training images')
+        out.append(np.sort(g.choice(idx, per, replace=False)))
+    return np.sort(np.concatenate(out))
+
+
+def _load_partition_with_holdout(args, n_holdout):
+    """Run the unchanged load_partition on the training set minus a fixed validation hold-out.
+    Only `utils.data_pre_process.load_dataset` is wrapped, for the duration of the call."""
+    if args.dataset != 'cifar100' or 'vit' not in args.model:
+        raise NotImplementedError('prism_val_holdout is implemented for CIFAR-100 / ViT only')
+    import utils.data_pre_process as dpp
+    from transformers import AutoImageProcessor
+    from torchvision.transforms import Compose, Normalize, Resize, ToTensor
+    orig = dpp.load_dataset
+    held = {}
+
+    def load_dataset(name, *a, **k):
+        ds = orig(name, *a, **k)
+        if name == 'cifar100' and 'val' not in held:
+            idx = holdout_indices(ds['train']['fine_label'], n_holdout, 100)
+            keep = np.setdiff1d(np.arange(len(ds['train'])), idx)
+            held['val'] = ds['train'].select(idx.tolist())
+            held['idx'] = idx
+            ds['train'] = ds['train'].select(keep.tolist())
+        return ds
+
+    dpp.load_dataset = load_dataset
+    try:
+        res = load_partition(args)
+    finally:
+        dpp.load_dataset = orig
+    proc = AutoImageProcessor.from_pretrained('google/vit-base-patch16-224-in21k')   # as load_partition
+    tf = Compose([Resize(proc.size['height']), ToTensor(), Normalize(mean=proc.image_mean, std=proc.image_std)])
+
+    def preprocess_val(batch):
+        batch['pixel_values'] = [tf(im.convert('RGB')) for im in batch['img']]
+        return batch
+
+    return res, held['val'].with_transform(preprocess_val), held['idx']
+
+
+def _args_dict(args):
+    """Plain dict of the run arguments (args is an mmengine Config, so vars() does not list its keys)."""
+    src = dict(args.items()) if hasattr(args, 'items') else vars(args)
+    return {k: v for k, v in src.items() if isinstance(v, (int, float, str, bool, list, type(None)))}
 
 
 def _cfg(args):
@@ -127,7 +194,13 @@ def ffm_prism(args):
         raise NotImplementedError('the FedPRISM engine needs integer layer budgets (heterogeneous_group*_lora)')
 
     # ------------------------------------------------------------------ setup: as ffm_fedavg_depthffm_fim
-    args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = load_partition(args)
+    n_hold = int(cfg['prism_val_holdout'])
+    holdout_set, holdout_idx = None, None
+    if n_hold > 0:
+        parts, holdout_set, holdout_idx = _load_partition_with_holdout(args, n_hold)
+    else:
+        parts = load_partition(args)
+    args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = parts
     args.logger.info('num. of users:{}'.format(len(dict_users)), main_process_only=True)
     args, net_glob, global_model, args.dim = model_setup(args)
     args.logger.info('model dim: ' + str(args.dim), main_process_only=True)
@@ -163,12 +236,17 @@ def ffm_prism(args):
     pseed = int(getattr(args, 'prism_seed', args.seed))   # seed + repeat index, set in main.py
     rep = int(getattr(args, 'prism_repeat', 0))
     run_dir = cfg['prism_out'] or os.path.join(args.log_path, 'prism')
+    if os.environ.get('FEDPRISM_RUN_TAG'):   # set by the CP-10 sbatch: two tasks with the same config may start in
+        run_dir = f"{run_dir}_{os.environ['FEDPRISM_RUN_TAG']}"   # the same second and share log_path
     if rep:
         run_dir = f'{run_dir}_rep{rep}'   # repeats share log_path; keep their JSONL files apart
     log = RunLogger(run_dir, enabled=args.accelerator.is_local_main_process)
     print(f'[PRISM] run_dir {os.path.abspath(run_dir)}', flush=True)   # read by the CP-10 sbatch
-    log.manifest({k: v for k, v in vars(args).items() if isinstance(v, (int, float, str, bool, list, type(None)))},
-                 {'prism': cfg, 'n_i': n_true, 'tier': args.user_groupid_list, 'c_i': budgets})
+    log.manifest(_args_dict(args),
+                 {'prism': cfg, 'n_i': n_true, 'tier': args.user_groupid_list, 'c_i': budgets,
+                  'val_holdout': None if holdout_idx is None else
+                  {'n': int(len(holdout_idx)), 'seed': VAL_HOLDOUT_SEED,
+                   'sha256_indices': __import__('hashlib').sha256(np.asarray(holdout_idx, np.int64).tobytes()).hexdigest()}})
     pi_cache = {}
     best_test_acc = 0.0
     metric_keys = {'Accuracy': 0, 'F1': 0, 'Macro_F1': 0, 'Micro_F1': 0}
@@ -307,6 +385,9 @@ def ffm_prism(args):
         net_glob.load_state_dict(global_model)
         net_glob.eval()
         test_acc, _ = test_vit(copy.deepcopy(net_glob), dataset_test, args, t)
+        val_acc = None
+        if holdout_set is not None:   # same model, same round; nothing reads val_acc to choose anything yet
+            val_acc, _ = test_vit(copy.deepcopy(net_glob), holdout_set, args, t)
         if test_acc > best_test_acc:
             best_test_acc = test_acc
             metric_keys['Accuracy'] = 1
@@ -345,7 +426,8 @@ def ffm_prism(args):
                 'sigma2_per_tier': stj.sigma2_tier, 'b_hat': stj.b, 'sigma_fallback': d.get('sigma_fallback'),
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
             })
-        log.append('eval.jsonl', {'round': t, 'test_acc': float(test_acc), 'best_test_acc': float(best_test_acc)})
+        log.append('eval.jsonl', {'round': t, 'test_acc': float(test_acc), 'best_test_acc': float(best_test_acc),
+                                  'val_acc': None if val_acc is None else float(val_acc)})
         if args.accelerator.is_local_main_process:
             print(f"[PRISM] r={t} loss={train_loss:.4f} test={test_acc:.4f} "
                   f"lam={np.mean(lams) if lams else float('nan'):.3f} K={np.mean(Ks) if Ks else float('nan'):.3f} "

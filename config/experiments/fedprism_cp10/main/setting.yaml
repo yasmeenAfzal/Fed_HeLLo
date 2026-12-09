@@ -1,0 +1,4 @@
+# CP-10b Main setting: CIFAR-100 bone pat-10, RoC 6:3:1, budgets 6/9/12, 100 clients, 10 per round, 100 rounds,
+# validation hold-out of 5,000 training images.
+_base_ : ['../cp10_base_cifar100_bone_pat10_roc631.yaml']
+prism_val_holdout: 5000

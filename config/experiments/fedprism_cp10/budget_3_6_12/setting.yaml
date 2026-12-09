@@ -1,0 +1,5 @@
+# CP-10b Margin setting (a): budgets 3/6/12 instead of 6/9/12; everything else as main.
+_base_ : ['../main/setting.yaml']
+heterogeneous_group0_lora: 3
+heterogeneous_group1_lora: 6
+heterogeneous_group2_lora: 12
