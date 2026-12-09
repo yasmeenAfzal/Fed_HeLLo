@@ -1,0 +1,6 @@
+_base_ : ['./cp10_base_cifar100_bone_pat10_roc631.yaml']
+# CP-10 arm 3: Fed-HeLLo (bone prior + FIM allocation, plain average), same fix flags and schedule.
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform

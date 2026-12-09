@@ -1,0 +1,6 @@
+_base_ : ['./cp10_base_cifar100_bone_pat10_roc631.yaml']
+# CP-10 arm 2: FedPRISM without the Kalman stage.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: false
+weighting: uniform

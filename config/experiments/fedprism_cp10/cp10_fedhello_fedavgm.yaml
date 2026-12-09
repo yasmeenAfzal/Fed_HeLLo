@@ -1,0 +1,8 @@
+_base_ : ['./cp10_base_cifar100_bone_pat10_roc631.yaml']
+# CP-10 arm 4: Fed-HeLLo + FedAvgM (server momentum 0.9, server lr 1.0): v = 0.9 v + delta, theta += v.
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform
+server_momentum: 0.9
+server_lr: 1.0

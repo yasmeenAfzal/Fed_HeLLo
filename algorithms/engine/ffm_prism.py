@@ -166,6 +166,7 @@ def ffm_prism(args):
     if rep:
         run_dir = f'{run_dir}_rep{rep}'   # repeats share log_path; keep their JSONL files apart
     log = RunLogger(run_dir, enabled=args.accelerator.is_local_main_process)
+    print(f'[PRISM] run_dir {os.path.abspath(run_dir)}', flush=True)   # read by the CP-10 sbatch
     log.manifest({k: v for k, v in vars(args).items() if isinstance(v, (int, float, str, bool, list, type(None)))},
                  {'prism': cfg, 'n_i': n_true, 'tier': args.user_groupid_list, 'c_i': budgets})
     pi_cache = {}

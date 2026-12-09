@@ -1,0 +1,6 @@
+_base_ : ['./cp10_base_cifar100_bone_pat10_roc631.yaml']
+# CP-10 arm 1: FedPRISM (PRISM allocation, adaptive estimator, Kalman). Other PRISM settings: engine defaults.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+weighting: uniform

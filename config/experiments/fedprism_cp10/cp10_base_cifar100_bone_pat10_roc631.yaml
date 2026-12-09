@@ -1,0 +1,15 @@
+_base_ : ['../cifar100_vit_lora/depthffm_fim/image_cifar100_vit_fedavg_depthffm_fim-6_9_12-bone_noniid-pat_10_dir-noprior-s50-e50.yaml']
+
+# CP-10 shared setting (Yasmeen's decisions, 2026-12-09). Every arm inherits this file and changes only the
+# keys listed in its own file. Differences from the Fed-HeLLo paper config above are marked CP-10.
+method: fedprism                            # CP-10: all four arms run through the fedprism engine
+round: 100                                  # CP-10 (paper 500)
+heterogeneous_group: [6/10, 3/10, 1/10]     # CP-10: RoC 6:3:1 (paper 1/3 each); budgets stay 6/9/12
+# num_users 100, num_selected_users 10, CIFAR-100 pathological pat 10, bone prior, FIM at round 50: as paper.
+
+# Fix flags, identical for all arms
+fix_freeze_match: true      # exact layer-index freeze (CP-0 4.7)
+fix_lr_decay: false         # constant LR, as Fed-HeLLo actually ran (CP-0 4.1 kept)
+
+# Same clients every round in every arm (private generator, seed + repeat)
+prism_schedule: private
