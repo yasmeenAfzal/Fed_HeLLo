@@ -1,0 +1,377 @@
+"""FedPRISM maths core (FEDPRISM_SPEC revision 11, PART 1 §1.3-§1.5 A-E).
+
+Pure functions plus two small state classes. Every equation cites its spec section.
+
+Rules this module keeps (spec §0.6, §0.3):
+  - It never touches a global RNG (Python ``random``, ``np.random``, torch). Randomness comes only from an
+    explicit ``np.random.Generator`` built by :func:`make_generator` from (seed, round, purpose).
+  - Statistics are computed in float64. Kalman state is kept on CPU in float32 (§CP-7); its scalars are
+    Python floats (float64).
+  - NaN or Inf in any input raises ``ValueError``. fp16 / bf16 inputs are upcast.
+
+Not implemented in this fast-track step (raise if requested): the ``--prism_prior`` score prior and the
+``--prism_score fisher`` option (§1.5 A), rank-component masks (CP-6 item 3).
+"""
+from __future__ import annotations
+
+import math
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import torch
+
+__all__ = [
+    'make_generator', 'as_f64', 'ema', 'ScoreEMA', 'water_fill', 'systematic_pps', 'allocate_client',
+    'successive_sampling_pi', 'blend_weights', 'pooled_dispersion', 'tier_dispersion', 'bias_observation',
+    'lambda_star', 'kalman_update', 'PrismLayerState', 'MODES',
+]
+
+MODES = ('eq3', 'hajek', 'ht', 'adaptive')
+_PURPOSES = {'allocation': 1, 'probe': 2, 'fisher': 3, 'test': 99}
+
+
+# ---------------------------------------------------------------------------------------------- utilities
+
+def make_generator(seed: int, round_: int, purpose: str) -> np.random.Generator:
+    """Private FedPRISM generator seeded from (seed, round, purpose) (§0.6). Independent of every global RNG."""
+    return np.random.default_rng([int(seed), int(round_), _PURPOSES[purpose]])
+
+
+def as_f64(x, name: str = 'input') -> torch.Tensor:
+    """Convert numpy / torch / Python numbers to a float64 CPU tensor; fp16 and bf16 are upcast.
+    Raises ValueError on NaN or Inf."""
+    if isinstance(x, np.ndarray):
+        t = torch.from_numpy(np.asarray(x, dtype=np.float64))
+    elif torch.is_tensor(x):
+        t = x.detach().to('cpu', torch.float64)
+    else:
+        t = torch.as_tensor(x, dtype=torch.float64)
+    if not bool(torch.isfinite(t).all()):
+        raise ValueError(f'{name} contains NaN or Inf')
+    return t
+
+
+def _np64(x, name: str) -> np.ndarray:
+    a = np.asarray(x.detach().cpu().double().numpy() if torch.is_tensor(x) else x, dtype=np.float64)
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f'{name} contains NaN or Inf')
+    return a
+
+
+def ema(old: Optional[float], new: float, beta: float) -> float:
+    """EMA with scale-free initialisation (§1.4, §1.5 A): the first observation sets the value directly."""
+    return float(new) if old is None else beta * old + (1.0 - beta) * float(new)
+
+
+# ---------------------------------------------------------------------------------------------- §1.5 A
+
+class ScoreEMA:
+    """Importance score s_j = sqrt(EMA_beta(mean_{i in C_j} u_ij^2)), u_ij = ||delta_ij|| / (lr_t K_i) (§1.5 A).
+
+    Scale-free initialisation: the first observation sets the EMA. Unobserved layers get the median s of the
+    observed layers; if none is observed, all s_j are equal (uniform allocation). ``n[j]`` counts observations.
+    """
+
+    def __init__(self, n_layers: int, beta: float = 0.9):
+        self.l, self.beta = int(n_layers), float(beta)
+        self.m2: List[Optional[float]] = [None] * self.l
+        self.n: List[int] = [0] * self.l
+
+    def update(self, j: int, norms: Sequence[float], lrs: Sequence[float], steps: Sequence[int]) -> None:
+        """Record one round of contributors to layer j: their delta norms, learning rates and step counts."""
+        norms = _np64(norms, 'norms')
+        lrs = _np64(lrs, 'lrs')
+        steps = _np64(steps, 'steps')
+        if norms.size == 0:
+            return
+        if np.any(lrs <= 0) or np.any(steps <= 0):
+            raise ValueError('lr and step count must be positive')
+        u2 = (norms / (lrs * steps)) ** 2
+        self.m2[j] = ema(self.m2[j], float(u2.mean()), self.beta)
+        self.n[j] += 1
+
+    def scores(self) -> np.ndarray:
+        obs = np.array([m is not None for m in self.m2])
+        if not obs.any():
+            return np.ones(self.l)
+        s = np.array([math.sqrt(m) if m is not None else np.nan for m in self.m2])
+        return np.where(obs, s, float(np.median(s[obs])))
+
+    def state_dict(self) -> dict:
+        return {'l': self.l, 'beta': self.beta, 'm2': list(self.m2), 'n': list(self.n)}
+
+
+# ---------------------------------------------------------------------------------------------- §1.5 B, C
+
+def water_fill(s, c: float, eps: float, tol: float = 1e-12) -> np.ndarray:
+    """Variance-optimal inclusion probabilities (§1.5 B): minimise sum_j s_j^2 / pi_j subject to
+    sum_j pi_j = c, eps <= pi_j <= 1. KKT: pi_j = clip(lam * s_j, eps, 1), lam by bisection on
+    [0, 1e12 / min positive s] to absolute tolerance ``tol`` on the sum. All-zero scores give c / l."""
+    s = _np64(s, 'scores')
+    l = s.shape[0]
+    if np.any(s < 0):
+        raise ValueError('scores must be non-negative')
+    if not (l * eps <= c + 1e-15 and c <= l + 1e-15):
+        raise ValueError(f'need l*eps <= c <= l, got l={l}, eps={eps}, c={c}')
+    if c >= l:
+        return np.ones(l)
+    pos = s[s > 0]
+    if pos.size == 0:
+        return np.full(l, c / l)
+    hi, lo = 1e12 / pos.min(), 0.0
+    with np.errstate(over='ignore'):                   # lam * s may overflow to inf; clip maps it to 1
+        total = lambda lam: np.clip(lam * s, eps, 1.0).sum()
+        for _ in range(400):
+            mid = 0.5 * (lo + hi)
+            if total(mid) < c:
+                lo = mid
+            else:
+                hi = mid
+            if abs(total(hi) - c) <= tol and abs(total(lo) - c) <= tol:
+                break
+        return np.clip(hi * s, eps, 1.0)
+
+
+def systematic_pps(pi, c: int, gen: np.random.Generator) -> np.ndarray:
+    """Randomized systematic PPS (§1.5 C): exactly c distinct units with P(j selected) = pi_j.
+    1. random permutation, 2. cumulative sums rescaled to total exactly c, 3. u ~ U[0,1),
+    4. select the units whose interval contains u + k, k = 0..c-1. Returns sorted indices."""
+    pi = _np64(pi, 'pi')
+    l = pi.shape[0]
+    c = int(c)
+    if np.any(pi < 0) or np.any(pi > 1 + 1e-12):
+        raise ValueError('pi must lie in [0, 1]')
+    if abs(pi.sum() - c) > 1e-6 * max(c, 1):
+        raise ValueError(f'sum(pi) = {pi.sum()} differs from c = {c}')
+    if c >= l:
+        return np.arange(l)
+    perm = gen.permutation(l)
+    cs = np.cumsum(pi[perm])
+    cs *= c / cs[-1]                                   # remove floating-point drift
+    u = gen.random()
+    idx = np.searchsorted(cs, u + np.arange(c), side='right')
+    idx = np.minimum(idx, l - 1)
+    sel = np.sort(perm[idx])
+    if np.unique(sel).size != c:                       # cannot happen when every pi <= 1
+        raise RuntimeError('systematic PPS selected a unit twice')
+    return sel
+
+
+def allocate_client(scores, c: int, eps: float, gen: np.random.Generator) -> Tuple[np.ndarray, np.ndarray]:
+    """§1.5 B + C for one client: returns (pi [l], selected layer indices)."""
+    pi = water_fill(scores, float(c), eps)
+    return pi, systematic_pps(pi, int(c), gen)
+
+
+def successive_sampling_pi(q, c: int) -> np.ndarray:
+    """Exact first-order inclusion probabilities of ``np.random.choice(l, c, replace=False, p=q)`` (successive
+    sampling, used by Fed-HeLLo's GD-HLA allocation), by DP over bitmasks; l <= 20 (CP-4)."""
+    q = _np64(q, 'q')
+    l = q.shape[0]
+    if l > 20:
+        raise ValueError('bitmask DP supports l <= 20')
+    if c >= l:
+        return np.ones(l)
+    n = 1 << l
+    masks = np.arange(n, dtype=np.int64)
+    bits = ((masks[:, None] >> np.arange(l)) & 1).astype(np.float64)
+    Q = bits @ q
+    pc = bits.sum(1).astype(np.int64)
+    f = np.zeros(n)
+    f[0] = 1.0
+    for k in range(1, c + 1):
+        mk = masks[pc == k]
+        acc = np.zeros(mk.shape[0])
+        for j in range(l):
+            sel = ((mk >> j) & 1).astype(bool)
+            prev = mk[sel] ^ (1 << j)
+            acc[sel] += f[prev] * q[j] / (1.0 - Q[prev])
+        f[mk] = acc
+    final = pc == c
+    return (bits[final] * f[final, None]).sum(0)
+
+
+# ---------------------------------------------------------------------------------------------- §1.3, §1.4
+
+def blend_weights(omega, pi) -> Tuple[np.ndarray, np.ndarray]:
+    """Eq. 3 and Hajek weights over C_j (§1.3): w3 = omega / sum omega, wh = (omega/pi) / sum(omega/pi)."""
+    omega, pi = _np64(omega, 'omega'), _np64(pi, 'pi')
+    if np.any(pi <= 0):
+        raise ValueError('contributor pi must be positive')
+    w3 = omega / omega.sum()
+    r = omega / pi
+    return w3, r / r.sum()
+
+
+def pooled_dispersion(D: torch.Tensor) -> float:
+    """Unbiased sample variance (trace) of the contributor deltas (§1.4): sum ||delta - mean||^2 / (|C|-1)."""
+    if D.shape[0] < 2:
+        raise ValueError('pooled dispersion needs |C| >= 2')
+    return float(((D - D.mean(0)) ** 2).sum() / (D.shape[0] - 1))
+
+
+def tier_dispersion(D: torch.Tensor, tiers) -> Optional[float]:
+    """Pooled within-tier variance (§1.4, `per_tier`): sum over tiers of within-tier squared deviations,
+    divided by (|C| - tiers present). None when that denominator is < 1 (the EMA is then NOT updated)."""
+    tiers = np.asarray(tiers)
+    ss, nt = 0.0, 0
+    for t in np.unique(tiers):
+        Dt = D[torch.from_numpy(tiers == t)]
+        ss += float(((Dt - Dt.mean(0)) ** 2).sum())
+        nt += 1
+    den = D.shape[0] - nt
+    return ss / den if den >= 1 else None
+
+
+def bias_observation(D: torch.Tensor, w3: np.ndarray, wh: np.ndarray, sigma2: float) -> float:
+    """One-round bias observation (§1.4): max(||AH - A3||^2 - sigma2 * sum (wh - w3)^2, 0)."""
+    dw = torch.from_numpy(wh - w3)
+    diff = dw @ D
+    return max(float(diff @ diff) - sigma2 * float(((wh - w3) ** 2).sum()), 0.0)
+
+
+def lambda_star(b: float, s2: float, w3: np.ndarray, wh: np.ndarray) -> float:
+    """MSE-optimal blend weight on [0, 1] with the relative guard (§1.4, revision 8)."""
+    num = b + s2 * (np.sum(w3 * w3) - np.sum(w3 * wh))
+    den = b + s2 * np.sum((wh - w3) ** 2)
+    if den <= 1e-12 * (b + s2 * np.sum(w3 * w3 + wh * wh)):
+        return 0.0
+    return float(np.clip(num / den, 0.0, 1.0))
+
+
+def kalman_update(x: torch.Tensor, P: float, Q: float, Q_raw: float, A: torch.Tensor, R: float,
+                  kmin: float, rho: float, trust: float):
+    """One Kalman step of §1.5 E, items 2-6 (float64 vectors). Returns (applied, x_new, P, Q, Q_raw, K, clipped).
+    P_pred = P + Q; K = max(P_pred / (P_pred + R), K_min); x += K (A - x); P = (1 - K) P_pred;
+    Q_raw <- (1 - rho) Q_raw + rho (||innov||^2 - R - P_prev); Q = max(Q_raw, 1e-3 R) (clamp after the EMA);
+    applied = x * min(1, trust ||A|| / max(||x||, 1e-12))."""
+    P_prev = P
+    P_pred = P_prev + Q
+    K = max(P_pred / (P_pred + R), kmin) if (P_pred + R) > 0 else 1.0
+    innov = A - x
+    x = x + K * innov
+    P = (1.0 - K) * P_pred
+    Q_raw = (1.0 - rho) * Q_raw + rho * (float(innov @ innov) - R - P_prev)
+    Q = max(Q_raw, 1e-3 * R)
+    scale = min(1.0, trust * float(A.norm()) / max(float(x.norm()), 1e-12))
+    return x * scale, x, P, Q, Q_raw, K, scale < 1.0
+
+
+# ---------------------------------------------------------------------------------------------- §1.4 + §1.5 E
+
+class PrismLayerState:
+    """Server state of one inclusion unit (layer j): dispersion and bias EMAs (§1.4), the blend (§1.4) and
+    the per-layer Kalman filter (§1.5 E).
+
+    Parameters follow the spec flags: beta_agg = ``prism_beta_agg`` (0.9), kmin = ``prism_kmin`` (0.2),
+    trust = ``prism_trust`` (2.0), rho = ``prism_q_rate`` (0.05), sigma_mode = ``prism_sigma``
+    ('per_tier' default, 'pooled' ablation), kalman = ``prism_kalman`` (on), coast = ``prism_kalman_coast``.
+    """
+
+    def __init__(self, beta_agg: float = 0.9, kmin: float = 0.2, trust: float = 2.0, rho: float = 0.05,
+                 sigma_mode: str = 'per_tier', kalman: bool = True, coast: bool = False):
+        if sigma_mode not in ('per_tier', 'pooled'):
+            raise ValueError(sigma_mode)
+        self.beta_agg, self.kmin, self.trust, self.rho = beta_agg, kmin, trust, rho
+        self.sigma_mode, self.kalman, self.coast = sigma_mode, kalman, coast
+        self.sigma2: Optional[float] = None        # pooled EMA; always the Kalman R (revision 9)
+        self.sigma2_tier: Optional[float] = None   # per_tier EMA (revision 10)
+        self.b: Optional[float] = None
+        self.first_stat_round: Optional[int] = None
+        self.n_stat = 0
+        self.n_fallback = 0
+        self.reset_kalman()
+        self.last: Dict[str, object] = {}
+
+    # -- Kalman state
+    def reset_kalman(self) -> None:
+        """Pass-through state (§1.5 E): used before the first statistics and after a shape change."""
+        self.kf_init = False
+        self.x: Optional[torch.Tensor] = None      # CPU float32
+        self.P = self.Q = self.Q_raw = None
+
+    def _sigma2_for_lambda(self) -> Tuple[Optional[float], bool]:
+        """per_tier EMA once observed, pooled EMA before that ('fallback'); pooled mode always pooled."""
+        if self.sigma_mode == 'per_tier' and self.sigma2_tier is not None:
+            return self.sigma2_tier, False
+        return self.sigma2, self.sigma_mode == 'per_tier'
+
+    def step(self, D, omega, pi, tiers, mode: str = 'adaptive', round_: Optional[int] = None) -> Optional[torch.Tensor]:
+        """One round for this layer.
+
+        D: [|C_j|, d] contributor deltas (flattened layer vectors, any float dtype); omega: their weights
+        within S_t (§1.1); pi: their inclusion probabilities pi_ij; tiers: their tier ids (for per_tier).
+        Returns the applied update as a float64 CPU vector, or None when nothing is applied.
+        """
+        if mode not in MODES:
+            raise ValueError(f'mode must be one of {MODES}')
+        D = as_f64(D, 'deltas')
+        C = int(D.shape[0])
+        if C == 0:                                  # §1.5 E: no contributors
+            out = {'C': 0, 'applied': False}
+            upd = None
+            if self.kalman and self.kf_init:
+                self.P = self.P + self.Q
+                if self.coast:
+                    upd = 0.5 * self.x.double()
+                    out['applied'] = True
+            self.last = out
+            return upd
+        omega, pi = _np64(omega, 'omega'), _np64(pi, 'pi')
+        tiers = np.asarray(tiers)
+        if not (omega.shape[0] == pi.shape[0] == tiers.shape[0] == C):
+            raise ValueError('omega, pi, tiers must have one entry per contributor')
+        if self.x is not None and self.x.shape[0] != D.shape[1]:
+            self.reset_kalman()                      # §1.5 E: reset on shape change
+        w3, wh = blend_weights(omega, pi)
+        out: Dict[str, object] = {'C': C, 'sigma_per_tier_updated': False, 'sigma_fallback': False,
+                                  'stats_updated': False}
+        if C >= 2:                                   # §1.4: statistics only when |C_j| >= 2
+            self.sigma2 = ema(self.sigma2, pooled_dispersion(D), self.beta_agg)
+            if self.sigma_mode == 'per_tier':
+                st = tier_dispersion(D, tiers)
+                if st is not None:
+                    self.sigma2_tier = ema(self.sigma2_tier, st, self.beta_agg)
+                    out['sigma_per_tier_updated'] = True
+            s2l, fallback = self._sigma2_for_lambda()
+            out['sigma_fallback'] = fallback
+            self.n_stat += 1
+            self.n_fallback += int(fallback)
+            self.b = ema(self.b, bias_observation(D, w3, wh, s2l), self.beta_agg)
+            out['stats_updated'] = True
+            if self.first_stat_round is None:
+                self.first_stat_round = round_
+        if mode == 'eq3':
+            lam, wf = 0.0, w3
+        elif mode == 'hajek':
+            lam, wf = 1.0, wh
+        elif mode == 'ht':                           # §1.3: unnormalised omega_i / pi_ij
+            lam, wf = float('nan'), omega / pi
+        else:
+            s2l, _ = self._sigma2_for_lambda()
+            lam = 0.0 if s2l is None else lambda_star(self.b, s2l, w3, wh)   # before first stats: Eq. 3
+            wf = (1.0 - lam) * w3 + lam * wh
+        A = torch.from_numpy(wf) @ D
+        out.update(lam=lam, wf_sq=float(np.sum(wf * wf)), A_norm=float(A.norm()))
+        if not self.kalman:
+            self.last = out
+            return A
+        if not self.kf_init:                         # pass-through until the first sigma2
+            if self.sigma2 is not None:
+                R = self.sigma2 * float(np.sum(wf * wf))
+                self.x = A.to(torch.float32).clone()
+                self.P = self.Q = self.Q_raw = R
+                self.kf_init = True
+                out.update(K=1.0, R=R, clip=False)
+            self.last = out
+            return A
+        R = self.sigma2 * float(np.sum(wf * wf))     # always the pooled EMA (revision 9)
+        applied, x, self.P, self.Q, self.Q_raw, K, clipped = kalman_update(
+            self.x.double(), self.P, self.Q, self.Q_raw, A, R, self.kmin, self.rho, self.trust)
+        self.x = x.to(torch.float32)
+        out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped)
+        self.last = out
+        return applied
+
+    def state_dict(self) -> dict:
+        return {k: (v.clone() if torch.is_tensor(v) else v) for k, v in self.__dict__.items() if k != 'last'}

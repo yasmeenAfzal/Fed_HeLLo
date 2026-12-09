@@ -173,3 +173,159 @@ def weighted_average_lora_depthfl(args, global_model, loc_updates, num_samples):
         exit('Error: unrecognized private compressor for pefed.') 
         # global_model = aggregation_avg(local_models, idxs_users)
     return global_model
+
+# ================================================================================================
+# FedPRISM (CP-6): LoRA-aware debiased aggregation. New code only; nothing above is changed.
+# Spec revision 11, §1.3-§1.5 D/E. Used only when the FedPRISM engine calls it.
+# ================================================================================================
+import re as _re
+from utils.prism import MODES as _PRISM_MODES, PrismLayerState as _PrismLayerState, ScoreEMA as _ScoreEMA
+
+PRISM_LAYER_RE = _re.compile(r'\.layers?\.(\d+)\.')
+
+
+def prism_layer_of(key):
+    """Layer index of a LoRA key (CP-6 item 1), or None for keys without one (e.g. the classifier).
+    Raises if the name carries more than one layer pattern."""
+    hits = PRISM_LAYER_RE.findall(key)
+    if len(hits) > 1:
+        raise ValueError(f'ambiguous layer index in {key}')
+    return int(hits[0]) if hits else None
+
+
+def prism_build_layer_map(keys):
+    """(layer -> ordered LoRA keys, plain keys) for every trainable adapter key (CP-6 item 1).
+    LoRA keys ('lora_A' / 'lora_B', any '.default.' adapter) must map to exactly one layer; keys of
+    `modules_to_save` copies are 'plain' (FedAvg with pi = 1, CP-6 item 2)."""
+    layers, plain = {}, []
+    for k in keys:
+        if 'modules_to_save' in k:
+            plain.append(k)
+            continue
+        if 'lora_A' in k or 'lora_B' in k or 'lora_embedding' in k:
+            j = prism_layer_of(k)
+            if j is None:
+                raise ValueError(f'LoRA key without a layer index: {k}')
+            layers.setdefault(j, []).append(k)
+    return {j: layers[j] for j in sorted(layers)}, plain
+
+
+class PrismServerState(object):
+    """All server-side FedPRISM state: the layer map, one PrismLayerState per layer and the score EMA."""
+
+    def __init__(self, global_model, mode='adaptive', kalman=True, weighting='uniform', beta=0.9,
+                 beta_agg=0.9, kmin=0.2, trust=2.0, rho=0.05, sigma_mode='per_tier', coast=False,
+                 contributor_rule='uploaded'):
+        if mode not in _PRISM_MODES:
+            raise ValueError(f'prism mode must be one of {_PRISM_MODES}')
+        if contributor_rule not in ('uploaded', 'nonzero'):
+            raise ValueError(contributor_rule)
+        self.contributor_rule = contributor_rule
+        if weighting not in ('uniform', 'samples'):
+            raise ValueError(weighting)
+        self.layer_keys, self.plain_keys = prism_build_layer_map(global_model.keys())
+        self.layers = sorted(self.layer_keys)
+        if self.layers != list(range(len(self.layers))):
+            raise ValueError(f'LoRA layers must be 0..l-1, found {self.layers}')
+        self.mode, self.kalman, self.weighting = mode, kalman, weighting
+        self.states = {j: _PrismLayerState(beta_agg=beta_agg, kmin=kmin, trust=trust, rho=rho,
+                                           sigma_mode=sigma_mode, kalman=kalman, coast=coast)
+                       for j in self.layers}
+        self.scores = _ScoreEMA(len(self.layers), beta=beta)
+
+
+def _prism_omega(weighting, n):
+    n = np.asarray(n, dtype=np.float64)
+    if weighting == 'uniform':
+        return np.full(n.shape[0], 1.0 / n.shape[0])
+    return n / n.sum()
+
+
+def prism_average_lora(args, global_model, loc_updates, client_meta, state, round_=None):
+    """FedPRISM aggregation of LoRA deltas, per layer (spec §1.3-§1.5 D/E, CP-6).
+
+    loc_updates : list over the clients of S_t of {key: delta} (CPU), as built by the existing engines
+                  (only keys of layers the client trained are present).
+    client_meta : list, same order, of dicts with
+                  'n'     true local sample count n_i (len(dict_users[i]), §1.1),
+                  'pi'    inclusion probabilities pi_ij over the l layers (array-like),
+                  'tier'  tier / group id,
+                  'lr'    local learning rate of this round,
+                  'steps' number of local optimiser steps K_i.
+    state       : PrismServerState (updated in place).
+    Contributors (m_ij), set by state.contributor_rule:
+      'uploaded' (default): every key of layer j is uploaded, exactly as average_lora_depthfl counts them.
+          With fix flags off, a layer frozen by the substring bug (CP-0 4.7) is uploaded with an exactly-zero
+          delta and counted, as in the baselines; so FedPRISM never gets a fix the baselines do not (§0.6).
+      'nonzero': additionally the layer delta is not exactly zero (diagnostic; equals 'uploaded' whenever
+          --fix_freeze_match is on).
+    diag[j]['zero_delta_contributors'] counts uploaded all-zero layer deltas in either rule.
+    Returns (global_model, diagnostics {layer: dict}).
+    """
+    if getattr(args, 'rank_list', None):
+        raise NotImplementedError('rank-component masks (CP-6 item 3) are not implemented in this step')
+    s = len(loc_updates)
+    if len(client_meta) != s:
+        raise ValueError('client_meta must have one entry per update')
+    omega_all = _prism_omega(state.weighting, [m['n'] for m in client_meta])
+    pi_all = np.stack([np.asarray(m['pi'], dtype=np.float64) for m in client_meta]) if s else np.zeros((0, 0))
+    tiers_all = np.asarray([m['tier'] for m in client_meta])
+    diag = {}
+    for j in state.layers:
+        keys = state.layer_keys[j]
+        rows, idx, n_zero = [], [], 0
+        for i, upd in enumerate(loc_updates):
+            present = [k in upd for k in keys]
+            if not any(present):
+                continue
+            if not all(present):
+                raise ValueError(f'client {i} uploaded only part of layer {j}')
+            vec = torch.cat([upd[k].detach().to('cpu', torch.float64).reshape(-1) for k in keys])
+            if not bool(torch.isfinite(vec).all()):
+                raise ValueError(f'non-finite delta from client {i}, layer {j}')
+            if bool((vec == 0).all()):
+                n_zero += 1
+                if state.contributor_rule == 'nonzero':
+                    continue
+            rows.append(vec)
+            idx.append(i)
+        C = len(idx)
+        if C:
+            D = torch.stack(rows)
+            state.scores.update(j, D.norm(dim=1).numpy(), [client_meta[i]['lr'] for i in idx],
+                                [client_meta[i]['steps'] for i in idx])
+            pis = pi_all[idx, j]
+            if np.any(pis <= 0):
+                raise ValueError(f'layer {j}: a contributor has pi = 0')
+            upd = state.states[j].step(D, omega_all[idx], pis, tiers_all[idx], mode=state.mode, round_=round_)
+        else:
+            upd = state.states[j].step(torch.zeros((0, 1), dtype=torch.float64), [], [], [],
+                                       mode=state.mode, round_=round_)
+        d = dict(state.states[j].last)
+        d['contributors'] = [int(i) for i in idx]
+        d['zero_delta_contributors'] = n_zero
+        diag[j] = d
+        if upd is None:
+            continue
+        uniform_eq3 = (state.mode == 'eq3' and not state.kalman and state.weighting == 'uniform')
+        off = 0
+        for k in keys:
+            g = global_model[k]
+            n = g.numel()
+            if uniform_eq3:
+                # bit-for-bit the arithmetic of average_lora_depthfl (CP-6 test): global + sum / count
+                global_model[k] = g.detach().cpu() + sum(loc_updates[i][k] for i in idx) / len(idx)
+            else:
+                global_model[k] = g.detach().cpu() + upd[off:off + n].reshape(g.shape).to(g.dtype)
+            off += n
+    # modules_to_save copies (classifier): plain FedAvg over the uploaders, pi = 1 (CP-6 item 2)
+    for k in state.plain_keys:
+        up = [i for i, u in enumerate(loc_updates) if k in u]
+        if not up:
+            continue
+        if state.weighting == 'uniform':
+            global_model[k] = global_model[k].detach().cpu() + sum(loc_updates[i][k] for i in up) / len(up)
+        else:
+            w = _prism_omega('samples', [client_meta[i]['n'] for i in up])
+            global_model[k] = global_model[k].detach().cpu() + sum(float(wi) * loc_updates[i][k] for wi, i in zip(w, up))
+    return global_model, diag

@@ -14,6 +14,15 @@ checkpoint with all FedPRISM and fix flags off.
 
 The golden is valid only in the environment it was captured in; the test fails if library versions differ.
 
+**What is in git.** Only the two JSON files are committed. The `*_tensors.pt` files (about 9 MB each) are
+gitignored: their SHA-256 sums are in `tests/golden/tensors.sha256`, and a backup copy is kept in
+`/projects/sciences/computing/afzya097/fedprism_artifacts/golden/`. The GPU regression needs
+`fedhello_bone_gpu_tensors.pt` in `tests/golden/`; restore it from the backup and check it with
+`cd tests/golden && sha256sum -c tensors.sha256`. The CPU regression compares hashes only and needs no `.pt`.
+
+Captured on Aoraki, job 6799542 (CP-1, approved): NVIDIA L40S, Python 3.9.25, torch 2.0.1 (CUDA 11.8),
+transformers 4.31.0, peft 0.10.0, accelerate 0.21.0, datasets 2.18.0, numpy 1.24.4, scikit-learn 1.3.2.
+
 Login node, once, before the sbatch (downloads only, no training):
 
 ```bash

@@ -83,7 +83,10 @@ def test_global_tensors_and_losses(runs):
             assert n['rounds'][t]['losses'] == g['rounds'][t]['losses'], f'round {t}: losses differ'
             assert n['rounds'][t]['fim'] == g['rounds'][t]['fim'], f'round {t}: FIM differs'
         return
-    gt = torch.load(str(golden) + '_tensors.pt')
+    gpath = Path(str(golden) + '_tensors.pt')
+    assert gpath.exists(), (f'{gpath} is not in git; restore it from the golden backup and check it with '
+                            f'sha256sum -c tests/golden/tensors.sha256 (see tests/golden/README.md)')
+    gt = torch.load(str(gpath))
     nt = torch.load(str(out) + '_tensors.pt')
     assert sorted(gt) == sorted(nt)
     for t in gt:
