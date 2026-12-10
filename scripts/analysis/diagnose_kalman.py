@@ -16,9 +16,13 @@ hypotheses with thresholds fixed in this file BEFORE looking at the data (they a
   H3 clipping: clip fraction >= 10% of filtered layer-rounds and at least twice the reference's.
   H4 Q collapse: Q at its floor (Q <= 1.001e-3 R) in >= 50% of filtered layer-rounds and at least twice the
      reference's.
-  H5 step shrinkage (added in CP-10c): the median ||applied|| / ||A|| is <= 0.7 and at least 0.1 below the
-     reference's, i.e. the filter averages weakly aligned updates and shortens the step. Needs applied_norm,
-     which only runs made after CP-10c log.
+  H5 step shrinkage (CP-10c): the median ||applied|| / ||A|| is <= 0.7 and at least 0.1 below the reference's,
+     i.e. the filter averages weakly aligned updates and shortens the step. Tested per LoRA factor (A, B), over
+     rounds 1-20 and over the later rounds. Needs the per-factor logs of runs made after patch 0006.
+  H6 changing directions (CP-10c): the median cos(A_t, A_t-1) of the measured layer update is at least 0.1 lower
+     in the target setting than in the reference, in either factor (smoothing then averages directions that
+     cancel). Needs the same logs.
+Usage for the diagnostic runs: --target diag_budget_3_6_12 --reference diag_main.
 
 Every number is read from the logs. ||applied|| and the innovation norm are logged only by runs made after
 CP-10c; for older runs the script says the field is missing rather than estimating it.
@@ -102,6 +106,15 @@ def summarise(r, kmin):
                                                                        if x.get('mean_pi') is not None)
                       if any(x.get('mean_pi') is not None for x in xs) else None)
     s['per_layer'] = per
+    fac = {}
+    for g in ('lora_A', 'lora_B'):
+        for span, keep in (('r1-20', lambda t: t < 20), ('r21+', lambda t: t >= 20)):
+            xs = [x['factors'][g] for x in L if keep(x['round']) and x.get('factors') and g in x['factors']]
+            fac[(g, span)] = {m: med(v.get(m) for v in xs) for m in
+                              ('applied_over_A', 'x_over_z', 'cos_A_prev', 'cos_applied_A')} if xs else None
+    s['factors'] = fac
+    hc = [x.get('head_change_norm') for x in r['rounds'] if 'head_change_norm' in x]
+    s['head_change_max'] = max(hc) if hc else 'not logged'
     s['max_layer_C0'] = max(p['C0'] for p in per.values()) if per else None
     s['max_gap'] = max(p['max_gap'] for p in per.values()) if per else None
     return s
@@ -134,10 +147,10 @@ def main():
     if (a.target, 'fedprism') not in runs:
         sys.exit('need at least the target-setting fedprism run')
 
-    print('\n== test / val accuracy every 10 rounds')
+    print('\n== test / val accuracy: every round 1-20, then every 10')
     for k, r in sorted(runs.items()):
         ev = r['ev']
-        pts = sorted(set(list(range(9, len(ev), 10)) + [len(ev) - 1]))
+        pts = sorted(set(list(range(min(20, len(ev)))) + list(range(29, len(ev), 10)) + [len(ev) - 1]))
         print(f'  {k[0]:14s} {k[1]:18s} ' + ' '.join(
             f'r{t + 1}:{ev[t]["test_acc"]:.3f}/{f(ev[t].get("val_acc"))}' for t in pts))
 
@@ -151,6 +164,17 @@ def main():
     for row in rows:
         print('  ' + f'{row:16s}' + ''.join(f'{f(S[k][row], 4) if not isinstance(S[k][row], str) else S[k][row]:>22s}'
                                             for k in keys))
+
+    print('\n== per LoRA factor (medians over layer-rounds; A = measured update z, x = filter state)')
+    for k in keys:
+        if not any(S[k]['factors'].values()):
+            print(f'  {k[0]} / {k[1]}: per-factor fields not logged (run made before patch 0006)')
+            continue
+        for (g, span), v in S[k]['factors'].items():
+            if v:
+                print(f'  {k[0]:14s} {k[1]:18s} {g:6s} {span:6s} ' + '  '.join(f'{m} {f(x)}' for m, x in v.items()))
+    print('  classifier head: never uploaded and never filtered (plain FedAvg path receives no uploads); '
+          'max server-side change per round: ' + ', '.join(f'{k[1]} {f(S[k]["head_change_max"], 6) if not isinstance(S[k]["head_change_max"], str) else S[k]["head_change_max"]}' for k in keys))
 
     for k in keys:
         print(f'\n== per layer: {k[0]} / {k[1]}')
@@ -180,10 +204,20 @@ def main():
             f'clip frac {f(T["clip"])} vs {f(Rf.get("clip"))}')
     verdict('H4 adaptive Q collapses to its floor', ratio_ok(T['Q_at_floor'], Rf.get('Q_at_floor'), 0.5),
             f'Q at floor {f(T["Q_at_floor"])} vs {f(Rf.get("Q_at_floor"))}; Q_raw < 0 {f(T["Q_raw_neg"])}')
-    ta, ra = T['applied_over_A'], Rf.get('applied_over_A')
-    h5 = None if isinstance(ta, str) or ta is None or isinstance(ra, str) or ra is None else (ta <= 0.7 and ta <= ra - 0.1)
-    verdict('H5 step shrinkage (||applied|| << ||A||)', h5, f'median ||applied||/||A|| {ta if isinstance(ta, str) else f(ta)} '
-            f'vs {ra if isinstance(ra, str) or ra is None else f(ra)}')
+    def fac(S_, g, span, m):
+        v = (S_ or {}).get('factors', {}).get((g, span)) if S_ else None
+        return None if not v else v.get(m)
+    for g in ('lora_A', 'lora_B'):
+        for span in ('r1-20', 'r21+'):
+            ta, ra = fac(T, g, span, 'applied_over_A'), fac(Rf, g, span, 'applied_over_A')
+            h5 = None if ta is None or ra is None else (ta <= 0.7 and ta <= ra - 0.1)
+            verdict(f'H5 step shrinkage, {g}, {span}', h5, f'median ||applied||/||A|| {f(ta)} vs {f(ra)}')
+    for g in ('lora_A', 'lora_B'):
+        ta = [fac(T, g, sp, 'cos_A_prev') for sp in ('r1-20', 'r21+')]
+        ra = [fac(Rf, g, sp, 'cos_A_prev') for sp in ('r1-20', 'r21+')]
+        ok = None if None in ta + ra else any(t <= r_ - 0.1 for t, r_ in zip(ta, ra))
+        verdict(f'H6 direction change, {g}', ok, f'median cos(A_t, A_t-1) r1-20/r21+ {f(ta[0])}/{f(ta[1])} vs '
+                f'{f(ra[0])}/{f(ra[1])}')
     nk = S.get((a.target, 'fedprism_nokalman'))
     if nk:
         print(f'  context: {a.target} no-Kalman C=0 frac {f(nk["C0"])}, worst layer {f(nk["max_layer_C0"])}, '

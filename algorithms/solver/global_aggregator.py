@@ -232,6 +232,46 @@ class PrismServerState(object):
                                            sigma_mode=sigma_mode, kalman=kalman, coast=coast)
                        for j in self.layers}
         self.scores = _ScoreEMA(len(self.layers), beta=beta)
+        self.prev_A = {}   # diagnostics only (CP-10c e): last measured A per layer, split by factor
+
+
+def _prism_factor_diag(state, j, keys, global_model, upd):
+    """Diagnostics only (CP-10c e): per LoRA factor group of layer j, norms and cosines of the measured update
+    A (= z), the filter state x and the applied update. Reads tensors; changes nothing."""
+    st = state.states[j]
+    A, x = st.diag_A, st.diag_x
+    if A is None:
+        return None
+    slices, off = {'lora_A': [], 'lora_B': []}, 0
+    for k in keys:
+        n = global_model[k].numel()
+        slices['lora_A' if 'lora_A' in k else 'lora_B'].append((off, off + n))
+        off += n
+
+    def take(v, sl):
+        return torch.cat([v[a:b] for a, b in sl]) if v is not None else None
+
+    def cos(a, b):
+        if a is None or b is None:
+            return None
+        na, nb = float(a.norm()), float(b.norm())
+        return float(a @ b) / (na * nb) if na > 0 and nb > 0 else None
+
+    def ratio(a, b):
+        return float(a.norm()) / float(b.norm()) if a is not None and b is not None and float(b.norm()) > 0 else None
+
+    out = {}
+    prev = state.prev_A.get(j, {})
+    for g, sl in slices.items():
+        if not sl:
+            continue
+        a, xg = take(A, sl), take(x, sl)
+        ap = take(upd.double(), sl) if upd is not None else None
+        out[g] = {'A_norm': float(a.norm()), 'applied_over_A': ratio(ap, a), 'x_over_z': ratio(xg, a),
+                  'cos_A_prev': cos(a, prev.get(g)), 'cos_applied_A': cos(ap, a)}
+        prev[g] = a.clone()
+    state.prev_A[j] = prev
+    return out
 
 
 def _prism_omega(weighting, n):
@@ -302,6 +342,7 @@ def prism_average_lora(args, global_model, loc_updates, client_meta, state, roun
             upd = state.states[j].step(torch.zeros((0, 1), dtype=torch.float64), [], [], [],
                                        mode=state.mode, round_=round_)
         d = dict(state.states[j].last)
+        d['factors'] = _prism_factor_diag(state, j, keys, global_model, upd)
         d['contributors'] = [int(i) for i in idx]
         d['zero_delta_contributors'] = n_zero
         diag[j] = d

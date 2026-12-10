@@ -376,6 +376,7 @@ def ffm_prism(args):
         train_loss = float(sum(local_losses) / len(local_losses)) if local_losses else float('nan')
 
         # -------------------------------------------------------------- aggregation (+ optional FedAvgM)
+        head_before = {k: global_model[k].detach().cpu().clone() for k in global_model if 'classifier' in k}  # diag
         t3 = time.time()
         mom = float(cfg['server_momentum'])
         if mom > 0:
@@ -387,6 +388,8 @@ def ffm_prism(args):
                 momentum_buf[k] = mom * momentum_buf[k] + step if k in momentum_buf else step
                 global_model[k] = old + float(cfg['server_lr']) * momentum_buf[k]
         times['aggregate'] = time.time() - t3
+        head_change = float(torch.sqrt(sum(((global_model[k].detach().cpu().double() - v.double()) ** 2).sum()
+                                           for k, v in head_before.items()))) if head_before else None
 
         # -------------------------------------------------------------- evaluation (as the existing engine)
         t4 = time.time()
@@ -419,6 +422,7 @@ def ffm_prism(args):
             'frac_sigma_fallback': float(np.mean([d['sigma_fallback'] for d in stat])) if stat else None,
             'frac_per_tier_not_updated': float(np.mean([not d['sigma_per_tier_updated'] for d in stat])) if stat else None,
             'agg_mode': cfg['prism_agg'], 'kalman': bool(cfg['prism_kalman']), 'alloc': cfg['prism_alloc'],
+            'head_change_norm': head_change,   # server-side change of the classifier head (not uploaded, not filtered)
             'times_s': times, 'overhead_frac': (times['alloc'] + times['aggregate']) / max(times['round'], 1e-9),
         })
         sc = state.scores.scores()
@@ -432,7 +436,8 @@ def ffm_prism(args):
                 'lambda': d.get('lam'), 'K': d.get('K'), 'R': d.get('R'), 'P': d.get('P'), 'Q': d.get('Q'),
                 'clip': d.get('clip'), 'A_norm': d.get('A_norm'), 'applied_norm': d.get('applied_norm'),
                 'x_norm': d.get('x_norm'), 'x_prev_norm': d.get('x_prev_norm'), 'innov_norm': d.get('innov_norm'),
-                'P_pred': d.get('P_pred'), 'Q_raw': d.get('Q_raw'), 'sigma2_pooled': stj.sigma2,
+                'P_pred': d.get('P_pred'), 'Q_raw': d.get('Q_raw'), 'factors': d.get('factors'),
+                'filtered_keys': 'lora_A+lora_B of query,value in this layer (one filter, shared K)', 'sigma2_pooled': stj.sigma2,
                 'sigma2_per_tier': stj.sigma2_tier, 'b_hat': stj.b, 'sigma_fallback': d.get('sigma_fallback'),
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
             })

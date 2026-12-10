@@ -131,3 +131,35 @@ than Q allows (H1, H4), after a long gap (H2), or when x grows large against A (
   record of the original method.
 - If the diagnosis instead shows that none of H1 to H5 holds, this proposal is withdrawn and the diagnosis is
   revisited before anything is run.
+
+### CP-10c diagnosis result (Yasmeen, 2026-12-10, diag_cp10c.txt, seed 0)
+H1 to H4 NOT SUPPORTED: the filter internals are nearly identical in main and budget_3_6_12 (K mean 0.331 vs
+0.328, K at K_min 0.290 vs 0.308, R/P_pred 1.86 vs 1.86, clip 0 vs 0, layer C=0 fraction 0 vs 0.003, longest gap
+1). H5 could not be tested (applied/A not logged). Trajectory: budget_3_6_12 FedPRISM is at 0.017 test accuracy
+at round 10 (about chance) against 0.105 for no-Kalman; in main the two are level (0.112 vs 0.113). Budget
+FedPRISM is slow from the start and still rising at round 100 (0.277): lag, not divergence.
+Consequence: the fading-memory fix is not justified (its trigger, innovation against prediction, is the same in
+both settings) and is on hold, not implemented.
+
+### What the Kalman stage acts on (from the code, `prism_average_lora` and `PrismLayerState.step`)
+- **Filtered:** for each transformer block j, ONE vector: the lora_A and lora_B deltas of the query and value
+  LoRA modules of that block, flattened and concatenated (4 tensors). One filter per block, so lora_A and lora_B
+  share the same scalar K, R, P and Q.
+- **Not filtered:** the classifier head, LayerNorm, biases, embeddings and every frozen base weight. The base
+  weights and LayerNorm are not trainable. The classifier head (`modules_to_save`) is trained locally but
+  never uploaded (only keys containing 'lora' are uploaded; CP-0 4.8, the same for every arm), so the server's
+  head stays at its initial value and the plain-FedAvg path for it receives nothing. `rounds.jsonl` now logs
+  `head_change_norm` each round to confirm this. The head is therefore not a candidate cause of the near-chance
+  accuracy at round 10, and it is identical across arms.
+- **Space:** factor space. The filter acts on the deltas of A and of B separately as coordinates of one vector,
+  not on the product dW = B A. A lag in A and a lag in B therefore compound in the product.
+- **What x is:** the filtered estimate of this round's aggregated layer UPDATE (a velocity-like quantity), not of
+  the parameters. The server applies global += x (times the trust-region scale). With K near K_min, x is close to
+  an exponential average of past aggregated updates.
+- New per-factor logs (`layers.jsonl` field `factors`, separately for lora_A and lora_B): ||applied||/||A||,
+  ||x||/||z|| (z = A, the measured update), cos(A_t, A_t-1) and cos(applied_t, A_t); K is in the layer record
+  (shared by both factors).
+
+### Diagnostic runs (diagnostic only, never results)
+`config/experiments/fedprism_cp10/diag_main/` and `diag_budget_3_6_12/`: 30 rounds, seed 0, fedprism and
+fedprism_nokalman. Labelled `diag_*` by compare_cp10.py, so they are never pooled with result settings.

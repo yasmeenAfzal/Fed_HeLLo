@@ -1,0 +1,5 @@
+_base_ : ['../main/cp10_fedprism_nokalman.yaml']
+# DIAGNOSTIC ONLY (CP-10c j). Never used as a result: 30 rounds, seed 0, to log the per-factor Kalman
+# diagnostics (applied/A, x/z, cos(A_t, A_t-1), cos(applied, A), K) for main. compare_cp10.py labels it
+# 'diag_main', so it is never pooled with the result settings.
+round: 30

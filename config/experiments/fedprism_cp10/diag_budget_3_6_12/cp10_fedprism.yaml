@@ -1,0 +1,5 @@
+_base_ : ['../budget_3_6_12/cp10_fedprism.yaml']
+# DIAGNOSTIC ONLY (CP-10c j). Never used as a result: 30 rounds, seed 0, to log the per-factor Kalman
+# diagnostics (applied/A, x/z, cos(A_t, A_t-1), cos(applied, A), K) for budget_3_6_12. compare_cp10.py labels it
+# 'diag_budget_3_6_12', so it is never pooled with the result settings.
+round: 30

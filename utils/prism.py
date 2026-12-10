@@ -307,6 +307,7 @@ class PrismLayerState:
             raise ValueError(f'mode must be one of {MODES}')
         D = as_f64(D, 'deltas')
         C = int(D.shape[0])
+        self.diag_A = self.diag_x = None             # diagnostics only (CP-10c e): read by prism_average_lora
         if C == 0:                                  # §1.5 E: no contributors
             out = {'C': 0, 'applied': False}
             upd = None
@@ -353,6 +354,7 @@ class PrismLayerState:
             wf = (1.0 - lam) * w3 + lam * wh
         A = torch.from_numpy(wf) @ D
         out.update(lam=lam, wf_sq=float(np.sum(wf * wf)), A_norm=float(A.norm()))
+        self.diag_A = A
         if not self.kalman:
             out.update(applied_norm=out['A_norm'])
             self.last = out
@@ -374,6 +376,7 @@ class PrismLayerState:
         applied, x, self.P, self.Q, self.Q_raw, K, clipped = kalman_update(
             x_prev, self.P, self.Q, self.Q_raw, A, R, self.kmin, self.rho, self.trust)
         self.x = x.to(torch.float32)
+        self.diag_x = x
         out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped, Q_raw=self.Q_raw, x_norm=float(x.norm()),
                    applied_norm=float(applied.norm()), **diag_pre)
         self.last = out
