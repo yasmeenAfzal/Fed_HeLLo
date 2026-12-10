@@ -41,7 +41,7 @@ def describe(arm_link, root):
     conf = man.get('config', {}) or {}
     notes = []
     cname = conf.get('config_name') or str(real)
-    m = re.search(r'fedprism_cp10/([^/]+)/cp10_', cname)
+    m = re.search(r'fedprism_cp10/(?:.*/)?([^/]+)/cp10_', cname)
     setting = m.group(1) if m else 'main_noholdout'
     seed = conf.get('seed')
     if seed is None:
@@ -105,9 +105,11 @@ def main(roots):
                 f0 = {x: ref['man'].get('prism', {}).get(x) for x in PAIRED_KEYS}
                 same_n = r['man'].get('n_i') == ref['man'].get('n_i')
                 same_val = r['man'].get('val_holdout') == ref['man'].get('val_holdout')
-                ok = same_sel and f1 == f0 and same_n and same_val
+                same_gpu = r['man'].get('gpu') == ref['man'].get('gpu')
+                ok = same_sel and f1 == f0 and same_n and same_val and same_gpu
                 print(f'  seed {k} {r["arm"]:22s} vs {ref["arm"]}: clients {same_sel} ({n} rounds), flags {f1 == f0}, '
-                      f'data sizes {same_n}, val set {same_val} -> {"OK" if ok else "NOT PAIRED"}')
+                      f'data sizes {same_n}, val set {same_val}, GPU {same_gpu} '
+                      f'({r["man"].get("gpu")}) -> {"OK" if ok else "NOT PAIRED"}')
         for r in R.values():
             for nt in r['notes']:
                 print(f'  note: {r["arm"]} seed {r["seed"]}: {nt}')

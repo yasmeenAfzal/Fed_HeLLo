@@ -242,8 +242,16 @@ def ffm_prism(args):
         run_dir = f'{run_dir}_rep{rep}'   # repeats share log_path; keep their JSONL files apart
     log = RunLogger(run_dir, enabled=args.accelerator.is_local_main_process)
     print(f'[PRISM] run_dir {os.path.abspath(run_dir)}', flush=True)   # read by the CP-10 sbatch
+    link = os.environ.get('FEDPRISM_LINK')   # CP-10 sbatch: link the run dir now, so a run that is killed later
+    if link and args.accelerator.is_local_main_process:   # (time limit, OOM) is still found by the analysis
+        os.makedirs(os.path.dirname(os.path.abspath(link)), exist_ok=True)
+        if os.path.islink(link):
+            os.remove(link)
+        os.symlink(os.path.abspath(run_dir), link)
     log.manifest(_args_dict(args),
-                 {'prism': cfg, 'n_i': n_true, 'tier': args.user_groupid_list, 'c_i': budgets,
+                 {'prism': cfg, 'slurm_partition': os.environ.get('SLURM_JOB_PARTITION'),
+                  'slurm_array': os.environ.get('SLURM_ARRAY_JOB_ID'), 'slurm_task': os.environ.get('SLURM_ARRAY_TASK_ID'),
+                  'n_i': n_true, 'tier': args.user_groupid_list, 'c_i': budgets,
                   'val_holdout': None if holdout_idx is None else
                   {'n': int(len(holdout_idx)), 'seed': VAL_HOLDOUT_SEED,
                    'sha256_indices': __import__('hashlib').sha256(np.asarray(holdout_idx, np.int64).tobytes()).hexdigest()}})
@@ -422,7 +430,9 @@ def ffm_prism(args):
                 'mean_pi': float(np.mean(pi_all[selected_idxs, j])), 'C': d.get('C', 0),
                 'contributors': d.get('contributors', []), 'zero_delta_contributors': d.get('zero_delta_contributors', 0),
                 'lambda': d.get('lam'), 'K': d.get('K'), 'R': d.get('R'), 'P': d.get('P'), 'Q': d.get('Q'),
-                'clip': d.get('clip'), 'A_norm': d.get('A_norm'), 'sigma2_pooled': stj.sigma2,
+                'clip': d.get('clip'), 'A_norm': d.get('A_norm'), 'applied_norm': d.get('applied_norm'),
+                'x_norm': d.get('x_norm'), 'x_prev_norm': d.get('x_prev_norm'), 'innov_norm': d.get('innov_norm'),
+                'P_pred': d.get('P_pred'), 'Q_raw': d.get('Q_raw'), 'sigma2_pooled': stj.sigma2,
                 'sigma2_per_tier': stj.sigma2_tier, 'b_hat': stj.b, 'sigma_fallback': d.get('sigma_fallback'),
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
             })

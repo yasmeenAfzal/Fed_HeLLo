@@ -354,6 +354,7 @@ class PrismLayerState:
         A = torch.from_numpy(wf) @ D
         out.update(lam=lam, wf_sq=float(np.sum(wf * wf)), A_norm=float(A.norm()))
         if not self.kalman:
+            out.update(applied_norm=out['A_norm'])
             self.last = out
             return A
         if not self.kf_init:                         # pass-through until the first sigma2
@@ -363,13 +364,18 @@ class PrismLayerState:
                 self.P = self.Q = self.Q_raw = R
                 self.kf_init = True
                 out.update(K=1.0, R=R, clip=False)
+            out.update(applied_norm=out['A_norm'])
             self.last = out
             return A
         R = self.sigma2 * float(np.sum(wf * wf))     # always the pooled EMA (revision 9)
+        x_prev = self.x.double()
+        diag_pre = dict(P_pred=float(self.P + self.Q), innov_norm=float((A - x_prev).norm()),
+                        x_prev_norm=float(x_prev.norm()))   # diagnostics only (CP-10c)
         applied, x, self.P, self.Q, self.Q_raw, K, clipped = kalman_update(
-            self.x.double(), self.P, self.Q, self.Q_raw, A, R, self.kmin, self.rho, self.trust)
+            x_prev, self.P, self.Q, self.Q_raw, A, R, self.kmin, self.rho, self.trust)
         self.x = x.to(torch.float32)
-        out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped)
+        out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped, Q_raw=self.Q_raw, x_norm=float(x.norm()),
+                   applied_norm=float(applied.norm()), **diag_pre)
         self.last = out
         return applied
 

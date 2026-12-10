@@ -66,3 +66,68 @@ Settings a, b and c have one seed, so their gaps are single paired differences, 
 **Proposed reading of the seed check (to be confirmed by Yasmeen before the runs).** The main-setting result is
 called confirmed if the mean paired difference over seeds 0 to 2 is at least +1 point and FedPRISM is ahead of
 Fed-HeLLo in each seed.
+
+## CP-10b results (2026-12-10)
+
+Reported by Yasmeen from `scripts/analysis/compare_cp10.py` on Aoraki (L40/L40S, env fedhello). Metric: test
+accuracy, mean of the last 10 rounds. Pairing checks: OK in every setting.
+
+| Setting | Seeds | FedPRISM - Fed-HeLLo | no-Kalman - Fed-HeLLo | FedAvgM m0.5/lr0.5 | FedAvgM m0.9/lr0.1 |
+|---|---|---|---|---|---|
+| main (budgets 6/9/12, 10 clients/round, 100 rounds) | 0,1,2 | **+0.064 ± 0.016** (+4.9/+8.0/+6.3) | +0.035 ± 0.011 | +0.015 (n=2, seed 2 missing) | -0.058 |
+| k5 (5 clients/round) | 0 | **+0.082** | +0.039 | +0.040 | -0.155 |
+| r500 (500 rounds) | 0 | **+0.027** (0.7527 vs 0.7259) | +0.023 | -0.014 | -0.012 |
+| budget_3_6_12 | 0 | **-0.170** (0.2573 vs 0.4275) | +0.004 | +0.014 | -0.327 |
+
+Absolute (main, 3 seeds): FedPRISM 0.557 ± 0.032, no-Kalman 0.528, Fed-HeLLo 0.493, FedAvgM m05 0.523, m09 0.436.
+Rounds to reach Fed-HeLLo's final accuracy (r500): FedPRISM 231, no-Kalman 229, Fed-HeLLo 300.
+CP-10 seed 0 without hold-out (job 6799918, `main_noholdout`): PRISM aggregation overhead about 0.2% of round
+time; 0.81 GPU h per arm for 100 rounds.
+
+### Status against the pre-registration
+- **Main: CONFIRMED.** The mean paired gap is at least +1 point over seeds 0 to 2, and FedPRISM is ahead in every
+  seed.
+- **(b) The gap grows with fewer clients per round: supported** (seed 0 only): +0.082 at 5 clients against +0.064
+  (mean of 3 seeds) at 10.
+- **(a) The gap grows with budget unevenness: REFUTED for full FedPRISM.** At budgets 3/6/12 FedPRISM is 17.0 points
+  BELOW Fed-HeLLo (0.2573 vs 0.4275). FedPRISM without the Kalman stage is level with Fed-HeLLo (+0.004), so
+  the failure is in the Kalman stage, and the pre-registered expectation does not hold for the method as
+  specified. This result stands as recorded whatever a later fix achieves; a fixed method is a new method and
+  is re-run on every setting.
+- FedPRISM (Kalman) ahead of server momentum: supported in main and k5. The FedAvgM variants were fixed a priori
+  (server_lr = 1 - momentum).
+- The main seed-2 run of FedAvgM m0.5 is missing; its cause is being checked (see CP-10c).
+
+## CP-10c (planned, nothing run yet)
+1. Diagnose the budget_3_6_12 Kalman failure from the existing logs (`scripts/analysis/diagnose_kalman.py`).
+2. One fix, applied to all settings, any choice made on val_acc only; then every setting is re-run.
+3. Name clash: "FedPrism / FedPRISM / Fed-PRISM" is used by three 2026 papers; choose a new name before writing.
+
+### CP-10c diagnosis plan and proposed fix (written before the diagnosis output is seen)
+
+**Evidence already in hand (Yasmeen's CP-10b table).** The fixed-weight server EMA, FedAvgM m0.9/lr0.1, also
+fails at budgets 3/6/12 (-0.327) and is weaker in main (-0.058), while the lighter m0.5/lr0.5 is fine (+0.014).
+Each round it applies 0.1 of the new update plus 0.9 of the old applied step. That makes it the same kind of
+smoother as a Kalman stage held at a gain of 0.1 (K_min is 0.2). So heavy temporal smoothing of LoRA updates hurts most where each layer
+has few contributors per round. This favours the lag family (H1, H4, and H5 below) over clipping (H3), but the
+logs decide.
+
+**Hypotheses and fixed thresholds:** see the header of `scripts/analysis/diagnose_kalman.py` (H1 over-smoothing,
+H2 stale x, H3 clipping, H4 Q collapse, H5 step shrinkage). H5 needs `applied_norm`, which runs from this patch
+on log (with `innov_norm`, `x_norm`, `P_pred`, `Q_raw`); for the CP-10b runs the script reports it as not logged.
+
+**Proposed fix (one, for every setting): innovation-consistency fading memory** (the standard adaptive "fading
+memory / strong tracking" Kalman filter). The filter's own model predicts the innovation size:
+E||A - x||^2 = P_pred + R. When the observed innovation is larger, the model is lagging, and the prediction
+variance is inflated by phi = max(1, ||A - x||^2 / (P_pred + R)) before the gain is computed:
+K = max(phi P_pred / (phi P_pred + R), K_min). When innovations are as predicted, phi = 1 and the filter is
+unchanged, so the main-setting behaviour is kept wherever the noise model holds. When the target drifts faster
+than Q allows (H1, H4), after a long gap (H2), or when x grows large against A (H3, H5), the gain rises towards
+1, i.e. towards no-Kalman, which is level with Fed-HeLLo at 3/6/12.
+- No per-setting choice. The only choice is whether to use it at all (phi as above, or phi = 1, today's filter).
+  That choice is made on val_acc, pooled over all settings, never on test_acc.
+- It will be implemented behind `prism_kalman_fading` (default off), so the regression and equivalence tests
+  are unaffected. If adopted, the fixed method is re-run on every setting and the CP-10b numbers above stay as the
+  record of the original method.
+- If the diagnosis instead shows that none of H1 to H5 holds, this proposal is withdrawn and the diagnosis is
+  revisited before anything is run.

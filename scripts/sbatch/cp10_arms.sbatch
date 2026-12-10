@@ -6,7 +6,11 @@
 #   SETTING  main (default) | budget_3_6_12 | k5 | r500      -> config/experiments/fedprism_cp10/<SETTING>/
 #   SEED     0 (default), 1, 2, ...
 #   ENV_NAME fedhello (default)
-# Examples (from the repo root, branch fedprism):
+# GPU type: #SBATCH lines cannot read --export variables, so partition and QOS are set on the sbatch command line.
+# Use scripts/sbatch/submit_cp10.sh, which also refuses to put the arms of one (setting, seed) on two GPU types:
+#   GPU=L40 SETTING=main SEED=1 ARRAY=0-4 TIME=02:00:00 scripts/sbatch/submit_cp10.sh
+#   GPU=RTX6000 SETTING=k5 SEED=0 ARRAY=0-4 TIME=03:00:00 scripts/sbatch/submit_cp10.sh
+# Direct use (defaults below are L40):
 #   sbatch --export=ALL,SETTING=main,SEED=1 --array=0-4 scripts/sbatch/cp10_arms.sbatch
 #   sbatch --export=ALL,SETTING=r500,SEED=0 --array=0-4 --time=2-00:00:00 scripts/sbatch/cp10_arms.sbatch
 # Logs are linked under log/cp10_<array_job_id>_seed<SEED>/<SETTING>/<arm>. Compare afterwards:
@@ -52,13 +56,15 @@ ACC_CFG=accelerate_single_gpu.yaml    # the fp16 single-GPU config the August ru
 [ -f "$ACC_CFG" ] || { echo "!! $ACC_CFG not found in the repo root"; exit 2; }
 
 export FEDPRISM_RUN_TAG="job${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}_seed${SEED}"
+RES="log/cp10_${SLURM_ARRAY_JOB_ID}_seed${SEED}/${SETTING}"
+export FEDPRISM_LINK="$RES/$ARM"   # the engine links its run dir here at start (a killed run is still found)
+echo "== partition $SLURM_JOB_PARTITION, GPU $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
 OUT="cp10_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.out"
 echo "== run $CONFIG, seed $SEED"
 accelerate launch --config_file "$ACC_CFG" main.py --config_name "$CONFIG" --seed "$SEED"
 RC=$?
 
 RUN_DIR=$(grep -m1 '^\[PRISM\] run_dir ' "$OUT" | awk '{print $3}')
-RES="log/cp10_${SLURM_ARRAY_JOB_ID}_seed${SEED}/${SETTING}"
 mkdir -p "$RES"
 if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
   ln -sfn "$RUN_DIR" "$RES/$ARM"
