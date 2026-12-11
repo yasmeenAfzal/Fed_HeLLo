@@ -32,6 +32,13 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    evaluation schedule cannot change training (default off: the equivalence path is unchanged)
   prism_stage2     none (default: current behaviour) | s1 (within-round shrinkage, needs prism_kalman false) |
                    s2 (correlation-gated Kalman stage, needs prism_kalman true); CP-10d, see docs/PRISM.md
+  prism_drift      client-drift metrics against a rank-prism_drift_rank (64) all-layer LoRA oracle per client
+                   (utils/drift.py, drift.jsonl); logging only, training unchanged; doubles local compute.
+                   prism_drift_save_rounds: rounds whose per-epoch dW factors are saved (default none)
+  aggregate_head   default false (the current regime: the classifier head is trained locally but never uploaded,
+                   so the global head stays at its initialisation). true: every arm uploads the head and the server
+                   applies a sample-weighted FedAvg of the head deltas (after server_step / FedAvgM, which act on
+                   the LoRA update only). Not part of the CP-10d selection runs.
   prism_save_lora  save the global LoRA tensors after each of the first N rounds to <run_dir>/lora_r<t>.pt (guard test)
   prism_val_holdout  number of CIFAR-100 training images held out as a validation set (0 = off). The set is
                    stratified (equal count per class), drawn from the ORIGINAL training indices with a fixed
@@ -67,7 +74,7 @@ PRISM_DEFAULTS = dict(
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
     prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
     prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
-    prism_stage2=None,
+    prism_stage2=None, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -153,6 +160,8 @@ def _cfg(args):
         raise ValueError('prism_stage2 s1 replaces the Kalman stage: set prism_kalman false')
     if c['prism_stage2'] == 's2' and not c['prism_kalman']:
         raise ValueError('prism_stage2 s2 gates the Kalman stage: set prism_kalman true')
+    if c['prism_drift'] and not c['fix_freeze_match']:
+        raise ValueError('prism_drift needs fix_freeze_match true (the per-epoch hook lives in LocalUpdateExactFreeze)')
     return c
 
 
@@ -180,7 +189,10 @@ def substring_frozen(name, no_weight_lora):
 class LocalUpdateExactFreeze(LocalUpdate):
     """`--fix_freeze_match` (CP-0 4.7): identical to LocalUpdate.lora_tuning except that a parameter goes to
     the lr = 0 group when its EXACT layer index (`.layer.<j>.`) is excluded, instead of any substring match.
-    Used only when the flag is on; LocalUpdate itself is not changed."""
+    Used only when the flag is on; LocalUpdate itself is not changed.
+    epoch_hook (CP-10d 0008, drift metrics): if set, called as epoch_hook(model, epoch) after each local epoch;
+    it only reads the weights."""
+    epoch_hook = None
 
     def lora_tuning(self, model, ldr_train, args, client_index, client_real_id, round, hete_group_id):
         import numpy as _np
@@ -216,6 +228,8 @@ class LocalUpdateExactFreeze(LocalUpdate):
                     if accelerator.is_local_main_process:
                         total_loss.append(loss.detach().float().cpu())
                     accelerator.wait_for_everyone()
+            if self.epoch_hook is not None:
+                self.epoch_hook(accelerator.unwrap_model(model), t_au)
         args.logger.info(f'Total local training loss is: {_np.mean(total_loss)}', main_process_only=True)
         return accelerator.unwrap_model(model).state_dict(), _np.mean(total_loss), no_weight_lora
 
@@ -292,6 +306,11 @@ def ffm_prism(args):
                   'val_holdout': None if holdout_idx is None else
                   {'n': int(len(holdout_idx)), 'seed': VAL_HOLDOUT_SEED,
                    'sha256_indices': __import__('hashlib').sha256(np.asarray(holdout_idx, np.int64).tobytes()).hexdigest()}})
+    drift = None
+    if cfg['prism_drift']:   # CP-10d 0008 A: logging only (training unchanged, tested)
+        from utils.drift import DriftTracker
+        drift = DriftTracker(net_glob, rank=cfg['prism_drift_rank'], save_rounds=cfg['prism_drift_save_rounds'],
+                             run_dir=run_dir if args.accelerator.is_local_main_process else None)
     pi_cache = {}
     for k, v in tl.items():
         log.append('timeline.jsonl', {'event': k, 't': v})
@@ -393,10 +412,24 @@ def ffm_prism(args):
         net_glob.train()
         local_solver = solver_cls(args=args)
         local_losses, local_updates, delta_norms, metas, loss_tier = [], [], [], [], {}
+        head_updates = []
+        if drift is not None:
+            drift.begin_round(global_model)
         for num_index, i in enumerate(selected_idxs):
+            if drift is not None:
+                rng_start, c_ep, o_ep = drift.rng_get(), [], []
+                local_solver.epoch_hook = drift.client_hook(c_ep)
             local_model, local_loss, no_weight_lora = local_solver.lora_tuning(
                 model=copy.deepcopy(net_glob), ldr_train=data_loader_list[i], args=args, client_index=num_index,
                 client_real_id=i, round=t, hete_group_id=args.user_groupid_list[i])
+            if drift is not None:
+                local_solver.epoch_hook = None
+                drift.train_oracle(net_glob, data_loader_list[i], args, rng_start, o_ep)
+                drift.add_client(i, args.user_groupid_list[i], set(range(l)) - set(int(x) for x in no_weight_lora),
+                                 n_true[i] if cfg['weighting'] == 'samples' else 1.0, c_ep, o_ep)
+            if cfg['aggregate_head']:   # section 4: head trained locally, uploaded, sample-weighted FedAvg
+                head_updates.append((n_true[i], {k: local_model[k].detach().cpu() - global_model[k].detach().cpu()
+                                                 for k in global_model if 'classifier' in k and 'modules_to_save' in k}))
             if local_loss:
                 local_losses.append(local_loss)
                 loss_tier.setdefault(str(args.user_groupid_list[i]), []).append(float(local_loss))
@@ -432,7 +465,12 @@ def ffm_prism(args):
                 step = global_model[k].detach().cpu() - old
                 momentum_buf[k] = mom * momentum_buf[k] + step if k in momentum_buf else step
                 global_model[k] = old + float(cfg['server_lr']) * momentum_buf[k]
+        if head_updates:   # after server_step / FedAvgM, which act on the LoRA update only when the head is aggregated
+            ntot = float(sum(n for n, _ in head_updates))
+            for k in head_updates[0][1]:
+                global_model[k] = global_model[k].detach().cpu() + sum((n / ntot) * u[k] for n, u in head_updates)
         times['aggregate'] = time.time() - t3
+        drift_row = drift.end_round(t, global_model) if drift is not None else None
         head_change = float(torch.sqrt(sum(((global_model[k].detach().cpu().double() - v.double()) ** 2).sum()
                                            for k, v in head_before.items()))) if head_before else None
 
@@ -479,6 +517,7 @@ def ffm_prism(args):
         Ks = [d['K'] for d in diag.values() if 'K' in d]
         stat = [d for d in diag.values() if d.get('C', 0) >= 2]
         bytes_up = sum(v.numel() * v.element_size() for u in local_updates for v in u.values())
+        bytes_up += sum(v.numel() * v.element_size() for _, u in head_updates for v in u.values())
         log.append('rounds.jsonl', {
             'round': t, 'selected': [int(i) for i in selected_idxs], 'lr': args.local_lr,
             'train_loss': train_loss, 'train_loss_tier': {k: float(np.mean(v)) for k, v in loss_tier.items()},
@@ -489,7 +528,9 @@ def ffm_prism(args):
             'frac_sigma_fallback': float(np.mean([d['sigma_fallback'] for d in stat])) if stat else None,
             'frac_per_tier_not_updated': float(np.mean([not d['sigma_per_tier_updated'] for d in stat])) if stat else None,
             'agg_mode': cfg['prism_agg'], 'kalman': bool(cfg['prism_kalman']), 'alloc': cfg['prism_alloc'],
-            'stage2': cfg['prism_stage2'],
+            'stage2': cfg['prism_stage2'], 'aggregate_head': bool(cfg['aggregate_head']),
+            'global_drift': None if drift_row is None else drift_row['global_drift'],
+            'mean_rel_drift_all': None if drift_row is None else drift_row['mean_rel_drift_all'],
             'mean_s1_factor': _mean_of(diag, 's1_factor'),
             'frac_s2_gate_open': _frac_true(diag, 's2_gate'),
             'head_change_norm': head_change,   # server-side change of the classifier head (not uploaded, not filtered)
@@ -513,6 +554,8 @@ def ffm_prism(args):
                 's1_factor': d.get('s1_factor'), 's1_var': d.get('s1_var'), 's2_gate': d.get('s2_gate'),
                 's2_t': d.get('s2_t'), 's2_n': d.get('s2_n'), 's2_applied': d.get('s2_applied'),
             })
+        if drift_row is not None:
+            log.append('drift.jsonl', drift_row)
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})
         log.append('eval.jsonl', {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
                                   'best_test_acc': float(best_test_acc),

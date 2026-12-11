@@ -279,3 +279,51 @@ None of these predictions enters the selection rule.
 ### Head aggregation (section 4): not in this patch
 `aggregate_head` is not part of the selection runs and comes in patch 0008. The selection runs keep the current
 regime: the classifier head is not uploaded and not aggregated in any arm.
+
+## CP-10d patch 0008 (code + docs; nothing run)
+
+### A. Drift metrics (`prism_drift`, default off; utils/drift.py; logging only)
+For each selected client, after each local epoch e, dW_c^e = s (B_e A_e - B_0 A_0) per LoRA module (query, value,
+every layer; s = lora_alpha / r = 1), with (B_0, A_0) the global LoRA at the start of the round.
+Oracle: the same client from the same start (current global LoRA merged into the base weights, same head), with a
+rank-64 LoRA on query and value of all 12 layers (alpha 64, so s = 1, dropout 0.1 as the client), head trainable,
+AdamW with the same lr, the same number of local epochs and steps. The torch CPU/CUDA RNG is reset to the client's
+starting state for the oracle and restored afterwards, so the oracle sees the same batches, augmentation and
+dropout masks, and the run's training is unchanged (bit-identical in the CPU test, `tests/test_cp10d_drift.py`).
+Logged per round in drift.jsonl:
+- per client and epoch: rel_drift_all = ||dW_c - dW_o|| / ||dW_o|| over all modules; rel_drift_trained over the
+  modules of the layers the client trained; cos_all, cos_trained, both norms;
+- dispersion[j]: mean pairwise (1 - cos) of the clients' dW_c (last epoch) of layer j, over clients that changed
+  layer j; oracle_dispersion[j]: the same for the oracle updates;
+- global_drift: 1 - cos and ||dW_g - dW_O|| / ||dW_O||, dW_g the update the server actually applied (after
+  server_step / FedAvgM), dW_O = sum_i w_i dW_o,i with the arm's weighting (uniform in CP-10); also per layer;
+- agg_err: the same two numbers for dW_g against sum_i w_i dW_c,i (the error of the aggregation itself).
+`prism_drift_save_rounds` saves the per-epoch factors (dW = U V, float16) to drift_dw/r<t>.pt.
+Cost: every client is trained twice (client + oracle), so local compute roughly doubles and a second model copy is
+in GPU memory. The packing guard (18.5 GB per arm) was set without it: run the memory check on a sweep setting
+before packing sweep arms. FedHera's code has its own oracle (rank 512, alpha 16, dropout 0, HF Trainer); ours is
+our definition and is not meant to reproduce theirs.
+Plots and table: `python scripts/analysis/plot_drift.py log/ --out drift_plots/`.
+
+### B. Local-epoch sweep (pre-registered, configs only)
+Settings `sweep_E1`, `sweep_E3`, `sweep_E5`, `sweep_E7`: the main setting with tau = E and drift metrics on; seed 0.
+Stress variant `sweep_E<k>_lr2x`: the same with local_lr 0.02 (2 x the main 0.01), fixed now, identical for every
+arm. Arms: fedhello, the FedPRISM variant chosen by select_cp10.py, fedprism_nokalman (all candidate arm files are
+present so the chosen one needs no new file). 100 rounds, the 0007c evaluation flags.
+Questions: (1) does global_drift grow with E, and faster for fedhello than for FedPRISM? (2) how much of the global
+drift is aggregation error (agg_err) versus client drift (rel_drift_all)? (3) does the ordering of arms by val
+accuracy change with E? Reported per E, seed 0 only, so no effect size is claimed from the sweep.
+Time limits: no measured run exists for E > 1 with the oracle; plan_cp10_hours.py falls back to its 03:00:00
+default and flags it. Measure one round first (e.g. the diag 3-round style run) and pass the time explicitly.
+
+### Head aggregation (section 4): `aggregate_head`
+- false (default, and every run so far): each client trains the classifier head locally, but the head is never
+  uploaded; the global head stays at its initialisation (head_change_norm 0.0 in every logged round).
+- true: every arm uploads its head delta (bytes_up includes it) and the server applies a sample-weighted FedAvg,
+  sum_i n_i / sum n * delta_i, after the LoRA aggregation and after server_step / FedAvgM (which act on the LoRA
+  update only). Same rule for every arm, including fedhello.
+Results under the two regimes are never mixed. aggregate_head is not part of the CP-10d selection runs; a
+comparison of the regimes needs its own pre-registration.
+
+### C. FedPRISM-D (design only): see docs/FEDPRISM_D.md. Not implemented until approved.
+### D. FedHera baseline plan: see docs/FEDHERA_PLAN.md.

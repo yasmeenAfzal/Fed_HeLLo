@@ -1,0 +1,3 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d 0008 test only: reference for tiny_arm_fedprism_drift (2 local epochs, drift off).
+tau: 2

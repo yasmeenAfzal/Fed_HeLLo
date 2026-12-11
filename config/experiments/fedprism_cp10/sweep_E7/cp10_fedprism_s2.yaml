@@ -1,0 +1,9 @@
+_base_ : ['./setting.yaml']
+# Arm (CP-10d candidate S2): correlation-gated Kalman stage. The Kalman filter runs as in fedprism (kalman_v1);
+# its output is applied only in layers where the last <= 20 values of cos(z_t, z_t-1) have a mean significantly
+# above 0 (one-sided t-test, alpha 0.05, n >= 5); otherwise the S1 update is applied. Pre-registered in docs/PRISM.md.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2
+weighting: uniform

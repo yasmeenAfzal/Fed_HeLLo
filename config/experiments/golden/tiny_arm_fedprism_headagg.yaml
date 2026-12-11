@@ -1,0 +1,3 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d 0008 test only: head trained locally and aggregated (sample-weighted FedAvg).
+aggregate_head: true

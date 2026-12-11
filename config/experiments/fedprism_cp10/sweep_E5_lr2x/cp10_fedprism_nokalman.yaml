@@ -1,0 +1,6 @@
+_base_ : ['./setting.yaml']
+# Arm: FedPRISM without the Kalman stage.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: false
+weighting: uniform

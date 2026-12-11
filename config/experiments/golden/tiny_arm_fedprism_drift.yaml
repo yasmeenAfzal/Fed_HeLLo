@@ -1,0 +1,6 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d 0008 test only: drift metrics on (logging only); training must equal tiny_arm_fedprism bit for bit.
+tau: 2
+prism_drift: true
+prism_drift_rank: 64
+prism_drift_save_rounds: [1]

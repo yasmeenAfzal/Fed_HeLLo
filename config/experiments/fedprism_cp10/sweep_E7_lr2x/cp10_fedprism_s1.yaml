@@ -1,0 +1,9 @@
+_base_ : ['./setting.yaml']
+# Arm (CP-10d candidate S1): FedPRISM with the Kalman stage replaced by within-round noise shrinkage.
+# Applied update = max(0, 1 - v/||A||^2) * A with v = pooled_dispersion(D) * sum(w^2) from the SAME round
+# (positive-part James-Stein). No state across rounds. |C| < 2: A applied unchanged. Pre-registered in docs/PRISM.md.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: false
+prism_stage2: s1
+weighting: uniform

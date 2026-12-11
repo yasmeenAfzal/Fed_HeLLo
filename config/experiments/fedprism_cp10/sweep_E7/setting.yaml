@@ -1,0 +1,8 @@
+# CP-10d 0008 B local-epoch sweep: main setting with tau (local epochs) = 7; drift metrics on.
+# Pre-registered in docs/PRISM.md. Seed 0. Arms run: fedhello, the FedPRISM variant chosen by select_cp10.py, fedprism_nokalman.
+# Identical for every arm; only the arm files differ (copies of main/).
+_base_ : ['../main/setting.yaml']
+tau: 7
+prism_drift: true             # logging only (training unchanged, tests/test_cp10d_drift.py)
+prism_drift_rank: 64
+prism_drift_save_rounds: [0, 99]   # per-epoch dW factors (float16) of these rounds
