@@ -222,3 +222,60 @@ same loop and is unchanged (tested).
 - Every manifest records the GPU name, compute capability, memory, pack size and requested GPU type.
 - Runs made before this patch (every-round evaluation, no isolation) are reported as NOT PAIRED with runs made
   after it.
+
+### Temporal-stage candidates S1 and S2 (patch 0007b), pre-registered before any run
+Both act on the same per-layer quantity as the current Kalman stage: A = sum_i w_i D_i, the weighted mean of the
+contributors' flattened lora_A + lora_B (query, value) deltas of block j (factor space, one vector per layer).
+`prism_stage2` (engine flag, default none = current behaviour) selects them; every other flag is unchanged.
+
+**S1, within-round noise shrinkage (primary candidate).** No state across rounds.
+  v_t = pooled_dispersion(D_t) * sum_i w_i^2   (same round; the trace of the variance of A under independent
+                                                contributions, the R of the Kalman stage without the EMA)
+  s_t = max(0, 1 - v_t / ||A_t||^2)            (positive-part James-Stein / Wiener factor)
+  applied = s_t * A_t;  with |C_j| < 2 there is no same-round variance estimate and A_t is applied unchanged.
+Why: the diagnosis found cos(z_t, z_t-1) of about 0, so a carry-over across rounds has nothing to exploit, while
+the measured benefit is consistent with step shrinkage. S1 keeps a shrinkage that is data-driven per layer and per
+round, and removes the stale component. Status: a heuristic. Positive-part James-Stein dominates the unshrunk
+estimate in mean squared error for a Gaussian mean in dimension >= 3 with known variance; here the variance is
+estimated from |C_j| contributors that are not identically distributed, so no such guarantee is claimed.
+Flags: `prism_kalman: false, prism_stage2: s1`.
+
+**S2, correlation-gated temporal filter.** The Kalman filter of kalman_v1 runs unchanged in every layer (x, P, Q
+stay current). Per layer the server keeps the last <= 20 values of cos(A_t, A_t-1). The gate is open when there are
+at least 5 values and a one-sided one-sample t-test rejects mean <= 0 at alpha = 0.05. Gate open: the Kalman output
+is applied. Gate closed: the S1 update is applied. Flags: `prism_kalman: true, prism_stage2: s2`.
+
+**Ablation arm.** The existing `fedprism` arm is the Kalman stage as run so far; in this protocol it is called
+fedprism_kalman_v1 (config name unchanged, `cp10_fedprism.yaml`).
+
+**Logged per layer and round** (layers.jsonl): s1_factor, s1_var, s2_gate, s2_t (t statistic), s2_n (number of
+cosines), s2_applied ('kalman' or 's1'); per round (rounds.jsonl): stage2, mean_s1_factor, frac_s2_gate_open.
+
+**Predictions (written before the runs; each can fail).**
+- P1. The mean s1_factor is lower in budget_3_6_12 than in main (fewer contributors per layer, so larger v).
+- P2. The S2 gate is open in few layer-rounds (frac_s2_gate_open below 0.1 averaged over rounds 5 to 99), given the
+  measured cos of about 0. If P2 holds, S2 behaves almost like S1 and the two should score within noise.
+- P3. Risk: when s1_factor is small, S1 slows training (lower val accuracy in early rounds than nokalman). This is
+  reported whatever the final score.
+None of these predictions enters the selection rule.
+
+### Selection protocol (pre-registered, 2026-12-11, before any S1/S2 run)
+- Candidates: fedprism (= fedprism_kalman_v1), fedprism_s1, fedprism_s2, fedprism_nokalman,
+  fedprism_nokalman_step055.
+- Settings main and budget_3_6_12; seeds 0, 1, 2; 100 rounds; same GPU type for every candidate of one
+  (setting, seed) group; the same flags as in 0007c (sparse test evaluation, RNG isolation, val hold-out 5000).
+- Score: the pooled mean over the 6 (setting, seed) runs of the mean val accuracy of the last 10 rounds.
+- Eligibility: no collapse, i.e. no round with index > 2 (0-based) whose val_stats.n_classes_pred is 1, in any of
+  the 6 runs of the candidate.
+- Choice: the highest score among eligible candidates. If the best two eligible scores differ by less than 0.001,
+  the simpler candidate wins, in the order nokalman, nokalman_step055, s1, s2, kalman_v1.
+- Refusal: a missing or incomplete run, a run without val accuracy, or a GPU-type mix within a group gives no
+  choice; the missing runs are re-run first.
+- Test accuracy is printed only after the choice and is not used for it.
+- The chosen candidate becomes "FedPRISM". Every earlier FedPRISM result (CP-10, CP-10b) is re-run with it and
+  under the 0007c evaluation flags before it is reported; earlier numbers are not mixed with the new ones.
+- The rule is implemented in `scripts/analysis/select_cp10.py` (tested on synthetic runs); its output is the record.
+
+### Head aggregation (section 4): not in this patch
+`aggregate_head` is not part of the selection runs and comes in patch 0008. The selection runs keep the current
+regime: the classifier head is not uploaded and not aggregated in any arm.

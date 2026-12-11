@@ -1,0 +1,3 @@
+_base_ : ['./tiny_arm_fedprism_nokalman.yaml']
+# CP-10d test only: candidate S1 (within-round shrinkage) on the tiny config.
+prism_stage2: s1

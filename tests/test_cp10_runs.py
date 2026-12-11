@@ -39,3 +39,38 @@ def test_discovery_from_any_level_and_links(tmp_path):
 def test_memcheck_runs_skipped(tmp_path):
     d = make_run(tmp_path, '_memcheck_1_0', 'fedprism', 0, 2, 2)
     assert describe(d) is None
+
+
+def _sel_run(root, setting, arm, seed, vals, gpu='NVIDIA L40S', collapse_at=None):
+    d = make_run(root, setting, arm, seed, len(vals), len(vals), tag=f'job_{arm}_{seed}', gpu=gpu)
+    (d / 'eval.jsonl').write_text(''.join(json.dumps({
+        'round': t, 'val_acc': v, 'test_acc': v - 0.01,
+        'val_stats': {'n_classes_pred': 1 if t == collapse_at else 50}}) + '\n' for t, v in enumerate(vals)))
+
+
+def test_selection_protocol(tmp_path):
+    from select_cp10 import CANDIDATES, SETTINGS, select
+    base = {'fedprism': 0.50, 'fedprism_s1': 0.55, 'fedprism_s2': 0.5505, 'fedprism_nokalman': 0.45,
+            'fedprism_nokalman_step055': 0.60}
+    for s in SETTINGS:
+        for k in (0, 1):
+            for a in CANDIDATES:
+                _sel_run(tmp_path, s, a, k, [base[a]] * 12,
+                         collapse_at=5 if (a == 'fedprism_nokalman_step055' and s == 'main' and k == 1) else None)
+    runs = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    # step055 has the best score but collapsed once: not eligible; s1 and s2 tie (< 0.001): s1 is simpler
+    assert select(runs, [0, 1], 12, out=msgs.append) == 'fedprism_s1'
+    assert any('TIE' in m for m in msgs)
+    assert select(runs, [0, 1, 2], 12, out=msgs.append) is None                 # missing seed 2: refused
+    assert select(runs, [0, 1], 20, out=msgs.append) is None                    # incomplete: refused
+
+
+def test_selection_refuses_gpu_mix(tmp_path):
+    from select_cp10 import CANDIDATES, SETTINGS, select
+    for s in SETTINGS:
+        for a in CANDIDATES:
+            _sel_run(tmp_path, s, a, 0, [0.5] * 12, gpu='NVIDIA RTXPRO 6000' if a == 'fedprism' else 'NVIDIA L40S')
+    msgs = []
+    assert select(load_runs([tmp_path / 'log'], verbose=False), [0], 12, out=msgs.append) is None
+    assert any('GPU MIX' in m for m in msgs)

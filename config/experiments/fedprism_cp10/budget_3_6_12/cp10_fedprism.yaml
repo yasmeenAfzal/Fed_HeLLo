@@ -1,5 +1,6 @@
 _base_ : ['./setting.yaml']
 # Arm: FedPRISM (PRISM allocation, adaptive estimator, Kalman). Other PRISM settings: engine defaults.
+# CP-10d: this arm is the Kalman ablation fedprism_kalman_v1 in the selection protocol (docs/PRISM.md).
 prism_alloc: prism
 prism_agg: adaptive
 prism_kalman: true

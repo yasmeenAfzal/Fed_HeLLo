@@ -1,0 +1,4 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d test only: candidate S2 on the tiny config. With 4 rounds the gate has < 5 cosines and stays closed,
+# so the applied updates must equal tiny_arm_fedprism_s1 bit for bit.
+prism_stage2: s2

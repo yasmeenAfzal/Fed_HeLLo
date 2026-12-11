@@ -257,6 +257,46 @@ def kalman_update(x: torch.Tensor, P: float, Q: float, Q_raw: float, A: torch.Te
     return x * scale, x, P, Q, Q_raw, K, scale < 1.0
 
 
+# ---------------------------------------------------------------------------------------------- CP-10d S1, S2
+
+def s1_factor(D: torch.Tensor, wf: np.ndarray, A: torch.Tensor) -> Tuple[Optional[float], Optional[float]]:
+    """S1 (CP-10d): positive-part James-Stein / Wiener factor from the SAME round's contributions.
+    v = pooled_dispersion(D) * sum(wf^2) estimates the variance (trace) of the weighted estimate A of the layer
+    mean update; s = max(0, 1 - v / ||A||^2). With |C| < 2 there is no same-round estimate: returns (None, None)
+    and the caller applies A unchanged. Returns (s, v)."""
+    if D.shape[0] < 2:
+        return None, None
+    v = pooled_dispersion(D) * float(np.sum(np.asarray(wf, dtype=np.float64) ** 2))
+    a2 = float(A @ A)
+    if a2 <= 0.0:
+        return 1.0, v
+    return max(0.0, 1.0 - v / a2), v
+
+
+_T95 = {4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812, 11: 1.796, 12: 1.782, 13: 1.771,
+        14: 1.761, 15: 1.753, 16: 1.746, 17: 1.740, 18: 1.734, 19: 1.729}   # one-sided t quantiles, alpha 0.05
+
+
+def s2_gate(cos_hist: List[float], min_n: int = 5, alpha: float = 0.05) -> Tuple[bool, Optional[float]]:
+    """S2 (CP-10d): open the gate (use the Kalman carry-over) only if the mean of the recent cos(z_t, z_t-1)
+    values is significantly > 0: one-sided one-sample t-test, H0 mean <= 0, at level alpha, with at least min_n
+    values. Returns (open, t statistic)."""
+    n = len(cos_hist)
+    if n < min_n:
+        return False, None
+    c = np.asarray(cos_hist, dtype=np.float64)
+    sd = float(c.std(ddof=1))
+    if sd <= 0:
+        return bool(c.mean() > 0), None
+    t = float(c.mean() / (sd / np.sqrt(n)))
+    if alpha == 0.05 and (n - 1) in _T95:
+        crit = _T95[n - 1]
+    else:
+        from scipy.stats import t as _t
+        crit = float(_t.ppf(1 - alpha, n - 1))
+    return t > crit, t
+
+
 # ---------------------------------------------------------------------------------------------- §1.4 + §1.5 E
 
 class PrismLayerState:
@@ -269,9 +309,19 @@ class PrismLayerState:
     """
 
     def __init__(self, beta_agg: float = 0.9, kmin: float = 0.2, trust: float = 2.0, rho: float = 0.05,
-                 sigma_mode: str = 'per_tier', kalman: bool = True, coast: bool = False):
+                 sigma_mode: str = 'per_tier', kalman: bool = True, coast: bool = False, stage2: Optional[str] = None,
+                 s2_window: int = 20, s2_min_n: int = 5, s2_alpha: float = 0.05):
         if sigma_mode not in ('per_tier', 'pooled'):
             raise ValueError(sigma_mode)
+        if stage2 not in (None, 's1', 's2'):
+            raise ValueError(f'stage2 must be None, s1 or s2, got {stage2}')
+        if stage2 == 's1' and kalman:
+            raise ValueError('stage2 s1 replaces the Kalman stage: use it with kalman off')
+        if stage2 == 's2' and not kalman:
+            raise ValueError('stage2 s2 gates the Kalman stage: use it with kalman on')
+        self.stage2, self.s2_window, self.s2_min_n, self.s2_alpha = stage2, s2_window, s2_min_n, s2_alpha
+        self.cos_hist: List[float] = []          # S2: cos(z_t, z_t-1) of this layer, most recent last
+        self.prev_z: Optional[torch.Tensor] = None
         self.beta_agg, self.kmin, self.trust, self.rho = beta_agg, kmin, trust, rho
         self.sigma_mode, self.kalman, self.coast = sigma_mode, kalman, coast
         self.sigma2: Optional[float] = None        # pooled EMA; always the Kalman R (revision 9)
@@ -355,6 +405,23 @@ class PrismLayerState:
         A = torch.from_numpy(wf) @ D
         out.update(lam=lam, wf_sq=float(np.sum(wf * wf)), A_norm=float(A.norm()))
         self.diag_A = A
+        if self.stage2 is not None:
+            shrink, v_round = s1_factor(D, wf, A)
+            out.update(s1_factor=shrink, s1_var=v_round)
+            s1_out = A if shrink is None else shrink * A
+        if self.stage2 == 's1':
+            out.update(applied_norm=float(s1_out.norm()))
+            self.last = out
+            return s1_out
+        if self.stage2 == 's2':
+            if self.prev_z is not None and self.prev_z.shape == A.shape:
+                na, nb = float(A.norm()), float(self.prev_z.norm())
+                if na > 0 and nb > 0:
+                    self.cos_hist.append(float(A @ self.prev_z) / (na * nb))
+                    self.cos_hist = self.cos_hist[-self.s2_window:]
+            self.prev_z = A.clone()
+            gate, tstat = s2_gate(self.cos_hist, self.s2_min_n, self.s2_alpha)
+            out.update(s2_gate=gate, s2_t=tstat, s2_n=len(self.cos_hist))
         if not self.kalman:
             out.update(applied_norm=out['A_norm'])
             self.last = out
@@ -366,6 +433,10 @@ class PrismLayerState:
                 self.P = self.Q = self.Q_raw = R
                 self.kf_init = True
                 out.update(K=1.0, R=R, clip=False)
+            if self.stage2 == 's2' and not out['s2_gate']:
+                out.update(applied_norm=float(s1_out.norm()), s2_applied='s1')
+                self.last = out
+                return s1_out
             out.update(applied_norm=out['A_norm'])
             self.last = out
             return A
@@ -379,6 +450,13 @@ class PrismLayerState:
         self.diag_x = x
         out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped, Q_raw=self.Q_raw, x_norm=float(x.norm()),
                    applied_norm=float(applied.norm()), **diag_pre)
+        if self.stage2 == 's2':
+            # the filter keeps running (x, P, Q stay current); its output is applied only when the gate is open
+            out['s2_applied'] = 'kalman' if out['s2_gate'] else 's1'
+            if not out['s2_gate']:
+                out['applied_norm'] = float(s1_out.norm())
+                self.last = out
+                return s1_out
         self.last = out
         return applied
 

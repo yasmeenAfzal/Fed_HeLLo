@@ -215,7 +215,7 @@ class PrismServerState(object):
 
     def __init__(self, global_model, mode='adaptive', kalman=True, weighting='uniform', beta=0.9,
                  beta_agg=0.9, kmin=0.2, trust=2.0, rho=0.05, sigma_mode='per_tier', coast=False,
-                 contributor_rule='uploaded'):
+                 contributor_rule='uploaded', stage2=None):
         if mode not in _PRISM_MODES:
             raise ValueError(f'prism mode must be one of {_PRISM_MODES}')
         if contributor_rule not in ('uploaded', 'nonzero'):
@@ -227,9 +227,9 @@ class PrismServerState(object):
         self.layers = sorted(self.layer_keys)
         if self.layers != list(range(len(self.layers))):
             raise ValueError(f'LoRA layers must be 0..l-1, found {self.layers}')
-        self.mode, self.kalman, self.weighting = mode, kalman, weighting
+        self.mode, self.kalman, self.weighting, self.stage2 = mode, kalman, weighting, stage2
         self.states = {j: _PrismLayerState(beta_agg=beta_agg, kmin=kmin, trust=trust, rho=rho,
-                                           sigma_mode=sigma_mode, kalman=kalman, coast=coast)
+                                           sigma_mode=sigma_mode, kalman=kalman, coast=coast, stage2=stage2)
                        for j in self.layers}
         self.scores = _ScoreEMA(len(self.layers), beta=beta)
         self.prev_A = {}   # diagnostics only (CP-10c e): last measured A per layer, split by factor
@@ -348,7 +348,8 @@ def prism_average_lora(args, global_model, loc_updates, client_meta, state, roun
         diag[j] = d
         if upd is None:
             continue
-        uniform_eq3 = (state.mode == 'eq3' and not state.kalman and state.weighting == 'uniform')
+        uniform_eq3 = (state.mode == 'eq3' and not state.kalman and state.weighting == 'uniform'
+                       and getattr(state, 'stage2', None) is None)
         off = 0
         for k in keys:
             g = global_model[k]

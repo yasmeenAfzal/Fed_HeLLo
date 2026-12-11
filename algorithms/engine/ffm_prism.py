@@ -30,6 +30,8 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    prism_eval_test_every rounds and in each of the last prism_eval_test_last rounds)
   prism_eval_isolate_rng  save the torch CPU/CUDA RNG state before evaluation and restore it after, so the
                    evaluation schedule cannot change training (default off: the equivalence path is unchanged)
+  prism_stage2     none (default: current behaviour) | s1 (within-round shrinkage, needs prism_kalman false) |
+                   s2 (correlation-gated Kalman stage, needs prism_kalman true); CP-10d, see docs/PRISM.md
   prism_save_lora  save the global LoRA tensors after each of the first N rounds to <run_dir>/lora_r<t>.pt (guard test)
   prism_val_holdout  number of CIFAR-100 training images held out as a validation set (0 = off). The set is
                    stratified (equal count per class), drawn from the ORIGINAL training indices with a fixed
@@ -65,6 +67,7 @@ PRISM_DEFAULTS = dict(
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
     prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
     prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
+    prism_stage2=None,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -142,7 +145,25 @@ def _cfg(args):
         raise ValueError(c['prism_eval_schedule'])
     if c['prism_schedule'] not in ('global', 'private'):
         raise ValueError(c['prism_schedule'])
+    if c['prism_stage2'] in ('none', 'None', ''):
+        c['prism_stage2'] = None
+    if c['prism_stage2'] not in (None, 's1', 's2'):
+        raise ValueError(f"prism_stage2 must be none, s1 or s2, got {c['prism_stage2']}")
+    if c['prism_stage2'] == 's1' and c['prism_kalman']:
+        raise ValueError('prism_stage2 s1 replaces the Kalman stage: set prism_kalman false')
+    if c['prism_stage2'] == 's2' and not c['prism_kalman']:
+        raise ValueError('prism_stage2 s2 gates the Kalman stage: set prism_kalman true')
     return c
+
+
+def _mean_of(diag, key):
+    v = [d[key] for d in diag.values() if d.get(key) is not None]
+    return float(np.mean(v)) if v else None
+
+
+def _frac_true(diag, key):
+    v = [bool(d[key]) for d in diag.values() if d.get(key) is not None]
+    return float(np.mean(v)) if v else None
 
 
 def exact_frozen(name, excluded):
@@ -244,7 +265,7 @@ def ffm_prism(args):
                              weighting=cfg['weighting'], beta=cfg['prism_beta'], beta_agg=cfg['prism_beta_agg'],
                              kmin=cfg['prism_kmin'], trust=cfg['prism_trust'], rho=cfg['prism_q_rate'],
                              sigma_mode=cfg['prism_sigma'], coast=bool(cfg['prism_kalman_coast']),
-                             contributor_rule=cfg['prism_contributor_rule'])
+                             contributor_rule=cfg['prism_contributor_rule'], stage2=cfg['prism_stage2'])
     if len(state.layers) != l:
         raise ValueError(f'model has {len(state.layers)} LoRA layers, config lora_layer = {l}')
     solver_cls = LocalUpdateExactFreeze if cfg['fix_freeze_match'] else LocalUpdate
@@ -468,6 +489,9 @@ def ffm_prism(args):
             'frac_sigma_fallback': float(np.mean([d['sigma_fallback'] for d in stat])) if stat else None,
             'frac_per_tier_not_updated': float(np.mean([not d['sigma_per_tier_updated'] for d in stat])) if stat else None,
             'agg_mode': cfg['prism_agg'], 'kalman': bool(cfg['prism_kalman']), 'alloc': cfg['prism_alloc'],
+            'stage2': cfg['prism_stage2'],
+            'mean_s1_factor': _mean_of(diag, 's1_factor'),
+            'frac_s2_gate_open': _frac_true(diag, 's2_gate'),
             'head_change_norm': head_change,   # server-side change of the classifier head (not uploaded, not filtered)
             'times_s': times, 'overhead_frac': (times['alloc'] + times['aggregate']) / max(times['round'], 1e-9),
         })
@@ -486,6 +510,8 @@ def ffm_prism(args):
                 'filtered_keys': 'lora_A+lora_B of query,value in this layer (one filter, shared K)', 'sigma2_pooled': stj.sigma2,
                 'sigma2_per_tier': stj.sigma2_tier, 'b_hat': stj.b, 'sigma_fallback': d.get('sigma_fallback'),
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
+                's1_factor': d.get('s1_factor'), 's1_var': d.get('s1_var'), 's2_gate': d.get('s2_gate'),
+                's2_t': d.get('s2_t'), 's2_n': d.get('s2_n'), 's2_applied': d.get('s2_applied'),
             })
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})
         log.append('eval.jsonl', {'round': t, 'test_acc': None if test_acc is None else float(test_acc),

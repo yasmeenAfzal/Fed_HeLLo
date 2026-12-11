@@ -1,0 +1,111 @@
+"""CP-10d selection of the FedPRISM temporal stage, exactly as pre-registered in docs/PRISM.md (section
+"Selection protocol"). Reads the runs; uses ONLY the validation hold-out to choose; prints test accuracy only
+after the choice is printed.
+
+Usage:
+  python scripts/analysis/select_cp10.py log/                 # any path accepted by cp10_runs.discover
+  python scripts/analysis/select_cp10.py log/ --rounds 100 --seeds 0 1 2
+
+Rules (do not change after the runs have started):
+  candidates  fedprism (= fedprism_kalman_v1), fedprism_s1, fedprism_s2, fedprism_nokalman, fedprism_nokalman_step055
+  settings    main, budget_3_6_12;  seeds 0, 1, 2;  every run complete (>= --rounds rounds)
+  score       pooled mean over the 6 (setting, seed) runs of the mean val accuracy of the last 10 rounds
+  eligible    no collapse: no evaluation round > 2 (0-based round index) with val_stats.n_classes_pred == 1
+  choice      highest score among eligible candidates; if the best two eligible scores differ by less than
+              TIE (0.001), the simpler one wins, in the order of SIMPLICITY below
+  refusal     any missing or incomplete run, missing val accuracy or val_stats, or a (setting, seed) group whose
+              candidates ran on different GPU types: no choice is printed (exit code 2)
+"""
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cp10_runs import load_runs  # noqa: E402
+
+CANDIDATES = ['fedprism', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055']
+SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2', 'fedprism']
+SETTINGS = ['main', 'budget_3_6_12']
+TIE = 0.001
+COLLAPSE_AFTER = 2
+
+
+def last10(ev, key):
+    v = [e[key] for e in ev if e.get(key) is not None]
+    return float(np.mean(v[-10:])) if len(v) >= 10 else None
+
+
+def collapsed_rounds(ev):
+    return [e['round'] for e in ev if e['round'] > COLLAPSE_AFTER and (e.get('val_stats') or {}).get('n_classes_pred') == 1]
+
+
+def select(runs, seeds, n_rounds, out=print):
+    problems, score, rows, collapse = [], {}, {}, {}
+    for (s, k) in [(s, k) for s in SETTINGS for k in seeds]:
+        gpus = set()
+        for a in CANDIDATES:
+            r = runs.get((s, a, k))
+            if r is None:
+                problems.append(f'MISSING {s}/{a}/seed {k}')
+                continue
+            if r['n_rounds'] < n_rounds:
+                problems.append(f'INCOMPLETE {s}/{a}/seed {k}: {r["n_rounds"]} of {n_rounds} rounds')
+                continue
+            v = last10(r['ev'], 'val_acc')
+            if v is None:
+                problems.append(f'NO VAL {s}/{a}/seed {k}')
+                continue
+            if not any(e.get('val_stats') for e in r['ev']):
+                problems.append(f'NO val_stats {s}/{a}/seed {k} (collapse cannot be checked)')
+            rows[(s, a, k)] = v
+            collapse.setdefault(a, []).extend(f'{s}/seed {k}/round {t}' for t in collapsed_rounds(r['ev']))
+            gpus.add(r['gpu'])
+        gpus.discard(None)
+        if len(gpus) > 1:
+            problems.append(f'GPU MIX {s}/seed {k}: {sorted(gpus)}')
+    for p in problems:
+        out('REFUSED: ' + p)
+    if problems:
+        return None
+    out(f'{"candidate":28s} ' + ' '.join(f'{s[:6]}/s{k}' for s in SETTINGS for k in seeds) + '   pooled  collapse')
+    for a in CANDIDATES:
+        vals = [rows[(s, a, k)] for s in SETTINGS for k in seeds]
+        score[a] = float(np.mean(vals))
+        c = collapse.get(a, [])
+        out(f'{a:28s} ' + ' '.join(f'{v:9.4f}' for v in vals) + f'   {score[a]:.4f}  '
+            + ('none' if not c else f'{len(c)} round(s): ' + ', '.join(c[:5]) + (' ...' if len(c) > 5 else '')))
+    eligible = sorted([a for a in CANDIDATES if not collapse.get(a)], key=lambda a: -score[a])
+    if not eligible:
+        out('NO ELIGIBLE CANDIDATE: every candidate collapsed at least once. No choice.')
+        return None
+    best = eligible[0]
+    if len(eligible) > 1 and score[eligible[0]] - score[eligible[1]] < TIE:
+        tied = [a for a in eligible if score[eligible[0]] - score[a] < TIE]
+        best = min(tied, key=SIMPLICITY.index)
+        out(f'TIE (< {TIE}) between {tied}: the simpler one is chosen')
+    out(f'CHOSEN: {best} (pooled val {score[best]:.4f})')
+    return best
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('paths', nargs='+')
+    ap.add_argument('--rounds', type=int, default=100)
+    ap.add_argument('--seeds', type=int, nargs='+', default=[0, 1, 2])
+    a = ap.parse_args()
+    runs = load_runs(a.paths)
+    best = select(runs, a.seeds, a.rounds)
+    if best is None:
+        sys.exit(2)
+    print('\nTest accuracy (mean of the last 10 rounds), reported AFTER the choice, not used for it:')
+    for s in SETTINGS:
+        for c in CANDIDATES:
+            t = [last10(runs[(s, c, k)]['ev'], 'test_acc') for k in a.seeds]
+            t = [x for x in t if x is not None]
+            print(f'  {s:14s} {c:28s} ' + (f'{np.mean(t):.4f} +- {np.std(t):.4f} (n={len(t)})' if t else 'n/a'))
+
+
+if __name__ == '__main__':
+    main()
