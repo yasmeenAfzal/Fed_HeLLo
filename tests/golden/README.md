@@ -9,7 +9,7 @@ checkpoint with all FedPRISM and fix flags off.
 
 | File | Device | Precision | Tensor check |
 |---|---|---|---|
-| `fedhello_bone_gpu.json`, `_tensors.pt` | L40 | fp16 (as `accelerate_single_gpu.yaml`) | allclose atol 1e-6 |
+| `fedhello_bone_gpu.json`, `_tensors.pt` | the model in its `meta.gpu_name` (`scripts/sbatch/golden_model.sh`; partition aoraki_gpu_L40 holds L40 and L40S) | fp16 (as `accelerate_single_gpu.yaml`) | allclose atol 1e-6 |
 | `fedhello_bone_cpu.json`, `_tensors.pt` | CPU | fp32 | exact SHA-256 |
 
 The golden is valid only in the environment it was captured in; the test fails if library versions differ.

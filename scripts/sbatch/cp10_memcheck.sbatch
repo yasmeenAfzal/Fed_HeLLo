@@ -4,7 +4,7 @@
 # Task 0: main/fedhello with the FIM pass forced into round 1 (the heaviest step: per-sample backward passes).
 # Task 1: main/fedprism (PRISM allocation, Kalman). Settings change the round count or budgets, not the peak.
 # Submit (you run this):
-#   sbatch --partition=aoraki_gpu_RTX6000 --qos=rtx6000_unlimited scripts/sbatch/cp10_memcheck.sbatch
+#   GPU=RTX6000 scripts/sbatch/submit_gpu.sh scripts/sbatch/cp10_memcheck.sbatch    (GPU = L40, L40S or RTX6000)
 # Passes when every task finishes both rounds and the peak used memory stays under 90% of the card.
 #SBATCH --job-name=fedprism-memcheck
 #SBATCH --account=afzya097
@@ -32,6 +32,8 @@ export HF_HOME=/projects/sciences/computing/afzya097/hf_cache
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 
 cd "$SLURM_SUBMIT_DIR"
+source scripts/sbatch/aoraki_gpus.sh   # CP-10d 0009: exact device model; GPU_TYPE is set by submit_cp10.sh / submit_gpu.sh
+assert_gpu_model "${GPU_TYPE:-}"
 GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
 TOTAL=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
 echo "== memcheck $ARM on $SLURMD_NODENAME, partition $SLURM_JOB_PARTITION, GPU $GPU_NAME ($TOTAL MiB), $(date)"

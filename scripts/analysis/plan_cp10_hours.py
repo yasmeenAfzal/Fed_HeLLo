@@ -1,16 +1,23 @@
-"""Plan CP-10 submissions: GPU type per (setting, seed) group, packing, time limits, GPU hours.
+"""Plan CP-10 submissions: exact GPU device model per (setting, seed) group, packing, time limits, GPU hours.
 
 Usage:
   python scripts/analysis/plan_cp10_hours.py --groups main:0,1,2 budget_3_6_12:0,1,2 \
       --arms fedprism:fedprism_s1:fedprism_s2:fedprism_nokalman:fedprism_nokalman_step055 [--pack] [--measured log/]
+  # after selection: re-run what is missing, incomplete or NOT PAIRED (pre-0007c), e.g. the baselines:
+  python scripts/analysis/plan_cp10_hours.py --groups main:0,1,2 budget_3_6_12:0,1,2 --rerun-baselines \
+      --chosen <arm chosen by select_cp10.py> --pack --measured log/
 
-- A group keeps the GPU type of any run it already has (from the manifests under --measured); the other groups
-  alternate L40 / RTX6000 so about half go to each. A group is never split across GPU types.
-- With --pack, a group is split into jobs of at most 2 arms (L40S 48 GB) or 4 arms (RTX PRO 6000 96 GB), by the
-  memory guard n x 18.5 GB <= 0.9 x GPU memory.
-- Time limit per job = 1.3 x (first round + (rounds - 1) x median later round), measured from runs on the same GPU
-  type with the same number of packed processes. Without such runs it uses the unpacked measurement x the pack
-  size (conservative, flagged); without any measurement on that GPU type it uses 03:00:00 (flagged).
+- Device model = exact CUDA device name: L40, L40S, RTX6000 (RTX PRO 6000). aoraki_gpu_L40 holds L40 and L40S,
+  so the partition is not enough; submit_cp10.sh pins the model (scripts/sbatch/aoraki_gpu_nodes.conf).
+- A group keeps the model of its existing 0007c+ (paired) runs; older runs do not pin it. Groups without such runs
+  alternate over --models (default L40S, RTX6000). A group is never split across models.
+- With --pack, at most MAX_PACK arms per job (conf file; 2 on every model: memory guard on L40/L40S, measured
+  throughput on RTX, where 4 packed gave ~1.3x the single-arm throughput).
+- Time limit per job = 1.3 x (first round + (rounds - 1) x median later round), from runs on the same model with
+  the same number of packed processes; else the single-arm measurement x the pack size (flagged); else 03:00:00
+  (flagged).
+- --only-missing (implied by --rerun-baselines) keeps only arms whose run in that group is missing, incomplete or
+  NOT PAIRED. --rerun-baselines sets the arms to fedhello, fedhello_fedavgm_m05, fedhello_fedavgm_m09 (+ --chosen).
 All times are planning projections from logs, not results.
 """
 import argparse
@@ -21,15 +28,21 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cp10_runs import load_runs  # noqa: E402
+from cp10_runs import is_paired, load_runs  # noqa: E402
 
-MEM_MIB = {'L40': 46068, 'RTX6000': 97887}
 PER_ARM_GB = 18.5
+CONF = Path(__file__).resolve().parents[1] / 'sbatch' / 'aoraki_gpu_nodes.conf'
+BASELINES = ['fedhello', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09']
 
 
-def gpu_type(name):
-    name = str(name or '')
-    return 'L40' if 'L40' in name else 'RTX6000' if 'RTX' in name else None
+def read_conf(path=CONF):
+    """{model: (mem_mib, max_pack)} from scripts/sbatch/aoraki_gpu_nodes.conf."""
+    out = {}
+    for line in Path(path).read_text().splitlines():
+        f = line.split()
+        if f and not f[0].startswith('#') and len(f) >= 5:
+            out[f[0]] = (int(f[3]), int(f[4]))
+    return out
 
 
 def rounds_of(setting):
@@ -41,16 +54,15 @@ def rounds_of(setting):
 
 
 def measure(runs):
-    """{(gpu type, pack n): (first-round s, median later-round s, n runs)}"""
+    """{(model, pack n): (first-round s, median later-round s, n runs)}"""
     acc = defaultdict(lambda: ([], []))
     for r in runs.values():
-        g = gpu_type(r['gpu'])
-        rt = [x['times_s']['round'] for x in r['rounds']]
-        if not g or len(rt) < 3:
+        rt = [x['times_s']['round'] for x in r['rounds'] if 'times_s' in x]
+        if r['model'] == '?' or len(rt) < 3:
             continue
         n = int(r['man'].get('pack_n') or 1)
-        acc[(g, n)][0].append(rt[0])
-        acc[(g, n)][1].extend(rt[1:])
+        acc[(r['model'], n)][0].append(rt[0])
+        acc[(r['model'], n)][1].extend(rt[1:])
     return {k: (max(v[0]), statistics.median(v[1]), len(v[0])) for k, v in acc.items()}
 
 
@@ -59,64 +71,88 @@ def fmt(h):
     return f'{h // 24}-{h % 24:02d}:00:00' if h >= 24 else f'{h:02d}:00:00'
 
 
-def main():
-    ap = argparse.ArgumentParser(usage=__doc__)
-    ap.add_argument('--groups', nargs='+', required=True, help='setting:seed,seed,...')
-    ap.add_argument('--arms', required=True, help='colon-separated arm names')
-    ap.add_argument('--pack', action='store_true')
-    ap.add_argument('--measured', nargs='*', default=['log/'])
-    a = ap.parse_args()
-    arms = a.arms.split(':')
-    runs = load_runs(a.measured, verbose=False) if a.measured else {}
+def plan(runs, groups, arms, pack, models, conf, only_missing=False, out=print):
     meas = measure(runs)
-    print('== measured per-round times (s), by GPU type and packed processes')
+    out('== measured per-round times (s), by device model and packed processes')
     for (g, n), (r0, rm, k) in sorted(meas.items()):
-        print(f'  {g:8s} pack {n}: first round {r0:7.1f}, later rounds median {rm:6.1f}  ({k} runs)')
+        out(f'  {g:8s} pack {n}: first round {r0:7.1f}, later rounds median {rm:6.1f}  ({k} runs)')
     existing = defaultdict(set)
     for (s, _, k), r in runs.items():
-        if gpu_type(r['gpu']):
-            existing[(s, k)].add(gpu_type(r['gpu']))
-    groups = [(g.split(':')[0], int(k)) for g in a.groups for k in g.split(':')[1].split(',')]
+        if r['model'] != '?' and is_paired(r):
+            existing[(s, k)].add(r['model'])
     turn, total, cmds = 0, 0.0, []
-    print('\n== plan (projection, not a result)')
+    out('\n== plan (projection, not a result)')
     for s, k in groups:
+        R = rounds_of(s)
+        todo = arms
+        if only_missing:
+            todo = []
+            for x in arms:
+                r = runs.get((s, x, k))
+                why = 'missing' if r is None else 'NOT PAIRED' if not is_paired(r) else \
+                    'incomplete' if not r['complete'] else None
+                if why:
+                    todo.append(x)
+                    out(f'  re-run ({s}, seed {k}) {x}: {why}')
+        if not todo:
+            continue
         if len(existing[(s, k)]) > 1:
-            print(f'  !! ({s}, seed {k}) already has runs on two GPU types: {existing[(s, k)]}; resolve first')
+            out(f'  !! ({s}, seed {k}) already has paired runs on several models: {sorted(existing[(s, k)])}; '
+                f'resolve first (re-run the minority arms on the majority model)')
             continue
         if existing[(s, k)]:
-            g = next(iter(existing[(s, k)]))
-            why = 'existing runs'
+            g, why = next(iter(existing[(s, k)])), 'existing paired runs'
         else:
-            g = ['L40', 'RTX6000'][turn % 2]
+            g, why = models[turn % len(models)], 'alternating'
             turn += 1
-            why = 'alternating'
-        maxn = max(1, int(0.9 * MEM_MIB[g] // (PER_ARM_GB * 1024))) if a.pack else 1
-        chunks = [arms[i:i + maxn] for i in range(0, len(arms), maxn)]
-        R = rounds_of(s)
+        mem, maxpack = conf[g]
+        maxn = max(1, min(maxpack, int(0.9 * mem // (PER_ARM_GB * 1024)))) if pack else 1
+        chunks = [todo[i:i + maxn] for i in range(0, len(todo), maxn)] if pack else [todo]
         for ch in chunks:
-            n = len(ch) if a.pack else 1
+            n = len(ch) if pack else 1
             if (g, n) in meas:
                 r0, rm, _ = meas[(g, n)]
                 hours, note = (r0 + (R - 1) * rm) / 3600, 'measured'
             elif (g, 1) in meas:
                 r0, rm, _ = meas[(g, 1)]
-                hours, note = n * (r0 + (R - 1) * rm) / 3600, f'unpacked x {n} (conservative)'
+                hours, note = n * (r0 + (R - 1) * rm) / 3600, f'single-arm x {n} (conservative)'
             else:
                 hours, note = 3.0, 'NO MEASUREMENT: default 03:00:00'
-            limit = fmt(1.3 * hours) if note != 'NO MEASUREMENT: default 03:00:00' else '03:00:00'
-            gpu_h = hours if a.pack else hours * len(ch)
+            limit = '03:00:00' if note.startswith('NO MEASUREMENT') else fmt(1.3 * hours)
+            gpu_h = hours if pack else hours * len(ch)
             total += gpu_h
-            print(f'  ({s}, seed {k}) -> {g} ({why}); arms {":".join(ch)}; {R} rounds; '
-                  f'projected {hours:.2f} h wall, {gpu_h:.2f} GPU h; time limit {limit} [{note}]')
-            if a.pack:
-                cmds.append(f'GPU={g} SETTING={s} SEED={k} ARMS={":".join(ch)} TIME={limit} PACK=1 '
-                            f'scripts/sbatch/submit_cp10.sh')
-        if not a.pack:
-            cmds.append(f'GPU={g} SETTING={s} SEED={k} ARMS={":".join(arms)} TIME={limit} scripts/sbatch/submit_cp10.sh')
-    print(f'\n  TOTAL projected {total:.1f} GPU h')
-    print('\n== commands')
+            out(f'  ({s}, seed {k}) -> {g} ({why}); arms {":".join(ch)}; {R} rounds; '
+                f'projected {hours:.2f} h wall, {gpu_h:.2f} GPU h; time limit {limit} [{note}]')
+            cmds.append(f'GPU={g} SETTING={s} SEED={k} ARMS={":".join(ch)} TIME={limit}'
+                        + (' PACK=1' if pack else '') + ' scripts/sbatch/submit_cp10.sh')
+    out(f'\n  TOTAL projected {total:.1f} GPU h')
+    out('\n== commands')
     for c in cmds:
-        print(c)
+        out(c)
+    return cmds
+
+
+def main():
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument('--groups', nargs='+', required=True, help='setting:seed,seed,...')
+    ap.add_argument('--arms', default=None, help='colon-separated arm names')
+    ap.add_argument('--pack', action='store_true')
+    ap.add_argument('--measured', nargs='*', default=['log/'])
+    ap.add_argument('--models', default='L40S:RTX6000', help='alternation order for groups without paired runs')
+    ap.add_argument('--only-missing', action='store_true')
+    ap.add_argument('--rerun-baselines', action='store_true')
+    ap.add_argument('--chosen', default=None, help='arm chosen by select_cp10.py (added with --rerun-baselines)')
+    a = ap.parse_args()
+    if a.rerun_baselines:
+        arms = BASELINES + ([a.chosen] if a.chosen else [])
+        a.only_missing = True
+    elif a.arms:
+        arms = a.arms.split(':')
+    else:
+        ap.error('give --arms or --rerun-baselines')
+    runs = load_runs(a.measured, verbose=False) if a.measured else {}
+    groups = [(g.split(':')[0], int(k)) for g in a.groups for k in g.split(':')[1].split(',')]
+    plan(runs, groups, arms, a.pack, a.models.split(':'), read_conf(), a.only_missing)
 
 
 if __name__ == '__main__':

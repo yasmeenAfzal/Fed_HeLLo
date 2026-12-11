@@ -62,6 +62,19 @@ def test_same_environment(runs):
     assert n['meta']['config_sha'] == g['meta']['config_sha'], 'golden config file changed'
 
 
+def _gpu_model(name):
+    n = str(name or '').upper().replace(' ', '')
+    return 'L40S' if 'L40S' in n else 'L40' if 'L40' in n else 'RTX6000' if 'RTX' in n and '6000' in n else str(name)
+
+
+def test_same_device_model(runs):
+    # CP-10d 0009: aoraki_gpu_L40 holds L40 and L40S nodes; a GPU golden is only valid on its own device model
+    _, _, g, _, n = runs
+    if g['meta'].get('gpu_name') or n['meta'].get('gpu_name'):
+        assert _gpu_model(n['meta'].get('gpu_name')) == _gpu_model(g['meta'].get('gpu_name')), \
+            f"device model differs from the golden: golden {g['meta'].get('gpu_name')}, now {n['meta'].get('gpu_name')}"
+
+
 def test_partition(runs):
     _, _, g, _, n = runs
     assert n['partition'] == g['partition']

@@ -16,9 +16,32 @@ Path layout written by the engine: .../fedprism_cp10/[<setting>/]cp10_<arm>_<YYY
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 _RUN_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d/prism[^/]*$')
+
+
+def gpu_model(name):
+    """Exact device model from the CUDA device name: 'L40S', 'L40', 'RTX6000' (RTX PRO 6000 Blackwell), else the
+    name itself ('?' for none). L40S is tested before L40: the partition aoraki_gpu_L40 holds both models."""
+    n = str(name or '').upper().replace(' ', '')
+    if not n or n == 'NONE':
+        return '?'
+    if 'L40S' in n:
+        return 'L40S'
+    if 'L40' in n:
+        return 'L40'
+    if 'RTXPRO6000' in n or 'RTX6000' in n:
+        return 'RTX6000'
+    return str(name)
+
+
+def is_paired(run):
+    """True for runs made with the 0007c evaluation flags (RNG-isolated evaluation); earlier runs are NOT PAIRED
+    with them and are ignored by the GPU-model guard."""
+    p = run['man'].get('prism', {}) or {}
+    return bool(p.get('prism_eval_isolate_rng'))
 
 
 def jl(p):
@@ -44,7 +67,7 @@ def discover(paths):
     seen = {}
     for p in map(Path, paths):
         if not p.exists():
-            print(f'WARNING: {p} does not exist')
+            print(f'WARNING: {p} does not exist', file=sys.stderr)
             continue
         if _is_run(p):
             seen[str(p.resolve())] = p.resolve()
@@ -86,7 +109,8 @@ def describe(run_dir):
         notes.append('expected round count not in manifest')
     gpu = man.get('gpu')
     return dict(arm=arm, setting=setting, seed=int(seed), man=man, path=run_dir, notes=notes, rounds=rounds, ev=ev,
-                n_rounds=len(rounds), expected_rounds=expected, complete=complete, gpu=gpu,
+                n_rounds=len(rounds), expected_rounds=expected, complete=complete, gpu=gpu, model=gpu_model(gpu),
+                node=man.get('hostname'),
                 job=man.get('slurm_job_id'), start=man.get('start_time', ''))
 
 
@@ -101,7 +125,8 @@ def load_runs(paths, verbose=True):
         if key in runs:
             old = runs[key]
             keep = r if r['start'] >= old['start'] else old
-            print(f'WARNING: two runs for {key}: {old["path"]} and {r["path"]}; using the later one ({keep["path"]})')
+            print(f'WARNING: two runs for {key}: {old["path"]} and {r["path"]}; using the later one ({keep["path"]})',
+                  file=sys.stderr)
             runs[key] = keep
         else:
             runs[key] = r
@@ -114,5 +139,5 @@ def load_runs(paths, verbose=True):
         for r in runs.values():
             if r['expected_rounds'] is not None and not r['complete']:
                 print(f'WARNING: INCOMPLETE run {r["setting"]}/{r["arm"]}/seed {r["seed"]}: '
-                      f'{r["n_rounds"]} of {r["expected_rounds"]} rounds ({r["path"]})')
+                      f'{r["n_rounds"]} of {r["expected_rounds"]} rounds ({r["path"]})', file=sys.stderr)
     return runs

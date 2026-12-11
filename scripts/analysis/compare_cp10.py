@@ -19,7 +19,7 @@ import argparse
 import statistics
 from collections import defaultdict
 
-from cp10_runs import load_runs
+from cp10_runs import load_runs, gpu_model
 
 ARM_ORDER = ['fedprism', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055',
              'fedhello', 'fedhello_step055', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedhello_fedavgm']
@@ -42,8 +42,7 @@ def msd(xs):
 
 
 def gpu_type(name):
-    name = str(name or '')
-    return 'L40' if 'L40' in name else 'RTX6000' if 'RTX' in name else name or '?'
+    return gpu_model(name)   # exact model: L40 and L40S are different (CP-10d 0009)
 
 
 def acc(r, key):

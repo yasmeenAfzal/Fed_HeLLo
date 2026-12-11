@@ -27,6 +27,8 @@ export HF_HOME=/projects/sciences/computing/afzya097/hf_cache
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 
 cd "$SLURM_SUBMIT_DIR"
+source scripts/sbatch/aoraki_gpus.sh   # CP-10d 0009: exact device model; GPU_TYPE is set by submit_cp10.sh / submit_gpu.sh
+assert_gpu_model "${GPU_TYPE:-}"
 echo "== job $SLURM_JOB_ID on $SLURMD_NODENAME, $(date)"
 echo "== repo: $(git rev-parse HEAD) on $(git rev-parse --abbrev-ref HEAD)"
 git status --short

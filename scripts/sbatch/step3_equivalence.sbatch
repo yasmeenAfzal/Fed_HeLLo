@@ -2,8 +2,9 @@
 # Fast-track step 3 (CP-8): the FedPRISM engine against golden Fed-HeLLo, plus the CP-1 CPU regression.
 # Submit from the repo root, on branch fedprism, after restoring tests/golden/fedhello_bone_gpu_tensors.pt
 # (and the cpu one) from the golden backup:
-#   sbatch scripts/sbatch/step3_equivalence.sbatch            # env defaults to fedhello
-#   sbatch scripts/sbatch/step3_equivalence.sbatch <ENV>
+#   GPU=$(scripts/sbatch/golden_model.sh) scripts/sbatch/submit_gpu.sh scripts/sbatch/step3_equivalence.sbatch [<ENV>]
+# (CP-10d 0009: pinned to the device model the GPU golden was captured on; plain sbatch still works, and the job
+#  stops with exit 5 if the node's GPU is not the golden's model.)
 #SBATCH --job-name=fedprism-step3-equiv
 #SBATCH --account=afzya097
 #SBATCH --qos=gpu_advanced
@@ -29,6 +30,8 @@ export HF_HOME=/projects/sciences/computing/afzya097/hf_cache
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 
 cd "$SLURM_SUBMIT_DIR"
+source scripts/sbatch/aoraki_gpus.sh   # CP-10d 0009: exact device model; GPU_TYPE is set by submit_cp10.sh / submit_gpu.sh
+assert_gpu_model "${GPU_TYPE:-$(bash scripts/sbatch/golden_model.sh 2>/dev/null || true)}"   # default: the golden's model
 echo "== job $SLURM_JOB_ID on $SLURMD_NODENAME, $(date)"
 echo "== repo: $(git rev-parse HEAD) on $(git rev-parse --abbrev-ref HEAD)"
 git status --short

@@ -4,9 +4,10 @@
 #   leg A: main fedprism, seed 0, 3 rounds, alone on the GPU, test every round
 #   leg B: the same run packed next to a Fed-HeLLo process, sparse test evaluation
 # Then tests/guard_compare.py requires train loss and global LoRA weights equal within 1e-6 in every round.
-# Submit once per GPU type you will use for results:
-#   sbatch scripts/sbatch/cp10_guard.sbatch
-#   sbatch --partition=aoraki_gpu_RTX6000 --qos=rtx6000_unlimited scripts/sbatch/cp10_guard.sbatch
+# Submit once per device MODEL you will use for results (CP-10d 0009: L40 and L40S are different models):
+#   GPU=L40     scripts/sbatch/submit_gpu.sh scripts/sbatch/cp10_guard.sbatch
+#   GPU=L40S    scripts/sbatch/submit_gpu.sh scripts/sbatch/cp10_guard.sbatch
+#   GPU=RTX6000 scripts/sbatch/submit_gpu.sh scripts/sbatch/cp10_guard.sbatch
 #SBATCH --job-name=fedprism-guard
 #SBATCH --account=afzya097
 #SBATCH --qos=gpu_advanced
@@ -25,6 +26,8 @@ conda activate "${ENV_NAME:-fedhello}"
 export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 HF_HOME=/projects/sciences/computing/afzya097/hf_cache
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 cd "$SLURM_SUBMIT_DIR"
+source scripts/sbatch/aoraki_gpus.sh   # CP-10d 0009: exact device model; GPU_TYPE is set by submit_cp10.sh / submit_gpu.sh
+assert_gpu_model "${GPU_TYPE:-}"
 echo "== guard job $SLURM_JOB_ID on $SLURMD_NODENAME, $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1), $(date)"
 ACC_CFG=accelerate_single_gpu.yaml
 RES="log/cp10_${SLURM_JOB_ID}_seed0/_guard"

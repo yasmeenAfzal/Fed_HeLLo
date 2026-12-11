@@ -327,3 +327,29 @@ comparison of the regimes needs its own pre-registration.
 
 ### C. FedPRISM-D (design only): see docs/FEDPRISM_D.md. Not implemented until approved.
 ### D. FedHera baseline plan: see docs/FEDHERA_PLAN.md.
+
+## CP-10d patch 0009: exact GPU device models on Aoraki (code only)
+Found by Yasmeen: partition aoraki_gpu_L40 holds NVIDIA L40 (e.g. aoraki18) and NVIDIA L40S (e.g. aoraki31-33)
+nodes; select_cp10.py refused main seed 0 (four arms on L40, step055 on L40S). The earlier "GPU type" (L40 vs RTX6000)
+was a partition, and the old name match ("L40" in the name) counted L40S as L40, including in compare_cp10.py's
+pairing check. From this patch:
+- Device model everywhere = exact device name: L40, L40S, RTX6000 (`cp10_runs.gpu_model`). compare, select,
+  planner, guard and submit use it.
+- `scripts/sbatch/aoraki_gpu_nodes.conf` says, per model, the partition, QOS, memory, the most arms per packed job
+  and the sbatch arguments that pin the job to that model's nodes. Shipped: L40 `--nodelist=aoraki18`, L40S
+  `--exclude=aoraki18`, RTX6000 none; UNVERIFIED until checked with `scripts/sbatch/gpu_inventory.sh` (sinfo:
+  node, GRES, features). Prefer a typed GRES (`--gres=gpu:l40s:1`) or a feature (`--constraint=`) if Aoraki has one.
+  `--nodelist` is only for a single node (with several, Slurm allocates all of them).
+- Every CP-10 job (pack, arms, guard, memcheck) and the golden/regression jobs check the device on the node and stop
+  with exit code 5 before training if it is not the requested model.
+- submit_cp10.sh takes GPU=L40|L40S|RTX6000 and refuses a model different from the group's existing paired runs.
+  Its check reads only the models on stdout (discovery warnings now go to stderr; they used to leak into the check)
+  and ignores NOT PAIRED (pre-0007c) runs. `scripts/sbatch/submit_gpu.sh` pins any other single-GPU sbatch script.
+- Packing: at most 2 arms per job on every model. RTX PRO 6000: 4 packed gave about 125 s/round against 42 s
+  single (Yasmeen's measurement), about 1.3x throughput, and 4-arm groups took about 2.6 h.
+- Planner: models L40 / L40S / RTX6000, measured times by (model, pack size); `--rerun-baselines --chosen <arm>`
+  lists the fedhello / fedavgm_m05 / fedavgm_m09 runs (and the chosen arm) that are missing, incomplete or NOT
+  PAIRED, pinned to each group's model, for the final comparison after selection.
+- CP-1 goldens: the GPU golden's device is recorded in `tests/golden/fedhello_bone_gpu.json` (meta.gpu_name);
+  `scripts/sbatch/golden_model.sh` prints its model, step3_equivalence.sbatch pins to it by default, and
+  test_regression.py now fails when the device model differs from the golden's.

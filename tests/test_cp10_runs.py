@@ -74,3 +74,84 @@ def test_selection_refuses_gpu_mix(tmp_path):
     msgs = []
     assert select(load_runs([tmp_path / 'log'], verbose=False), [0], 12, out=msgs.append) is None
     assert any('GPU MIX' in m for m in msgs)
+
+
+# ------------------------------------------------------------------ CP-10d 0009: exact device models
+def test_gpu_model_names():
+    from cp10_runs import gpu_model
+    assert gpu_model('NVIDIA L40S') == 'L40S' and gpu_model('NVIDIA L40') == 'L40'
+    assert gpu_model('NVIDIA RTX PRO 6000 Blackwell Server Edition') == 'RTX6000'
+    assert gpu_model('NVIDIA RTXPRO 6000 Blackwell Server Edition') == 'RTX6000'
+    assert gpu_model(None) == '?'
+
+
+def _paired_run(root, setting, arm, seed, gpu, paired=True, start='2026-12-11T14:00:00', extra=''):
+    d = make_run(root, setting, arm, seed, 5, 5, tag=f'job_{arm}_{seed}_{gpu[-4:].strip()}_{int(paired)}{extra}',
+                 gpu=gpu)
+    m = json.loads((d / 'run_manifest.json').read_text())
+    m['prism'] = {'prism_eval_isolate_rng': paired}
+    m['start_time'] = start
+    (d / 'run_manifest.json').write_text(json.dumps(m))
+    return d
+
+
+def test_gpu_of_group_only_paired_models_and_clean_stdout(tmp_path):
+    import subprocess
+    _paired_run(tmp_path, 'main', 'fedhello', 0, 'NVIDIA L40S', paired=False, start='2026-12-10T10:00:00')
+    _paired_run(tmp_path, 'main', 'fedprism', 0, 'NVIDIA L40', start='2026-12-11T10:00:00')
+    # a duplicate (same key) makes load_runs warn: the warning must not reach stdout
+    _paired_run(tmp_path, 'main', 'fedprism', 0, 'NVIDIA L40', start='2026-12-11T11:00:00', extra='b')
+    script = Path(__file__).resolve().parents[1] / 'scripts/analysis/gpu_of_group.py'
+    p = subprocess.run([sys.executable, str(script), 'main', '0', str(tmp_path / 'log')], capture_output=True, text=True)
+    assert p.stdout.split() == ['L40'], p.stdout          # L40S fedhello is NOT PAIRED: ignored
+    assert 'WARNING' in p.stderr
+    p = subprocess.run([sys.executable, str(script), 'main', '0', str(tmp_path / 'log'), '--all'],
+                       capture_output=True, text=True)
+    assert p.stdout.split() == ['L40', 'L40S']
+
+
+def test_planner_pins_model_caps_pack_and_lists_reruns(tmp_path):
+    from plan_cp10_hours import plan, read_conf
+    for a in ('fedprism', 'fedprism_s1'):
+        _paired_run(tmp_path, 'main', a, 0, 'NVIDIA L40')
+    _paired_run(tmp_path, 'main', 'fedhello', 0, 'NVIDIA L40S', paired=False)
+    for a in ('fedprism', 'fedprism_s1'):
+        _paired_run(tmp_path, 'main', a, 1, 'NVIDIA RTX PRO 6000 Blackwell Server Edition')
+    runs = load_runs([tmp_path / 'log'], verbose=False)
+    conf = read_conf()
+    assert all(v[1] == 2 for v in conf.values())
+    msgs = []
+    cmds = plan(runs, [('main', 0), ('main', 1), ('budget_3_6_12', 0)],
+                ['fedhello', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedprism'], True,
+                ['L40S', 'RTX6000'], conf, only_missing=True, out=msgs.append)
+    assert any('re-run (main, seed 0) fedhello: NOT PAIRED' in m for m in msgs)
+    assert not any('re-run (main, seed 0) fedprism' in m for m in msgs)        # paired and complete (5/5)
+    assert cmds[0].startswith('GPU=L40 SETTING=main SEED=0 ARMS=fedhello:fedhello_fedavgm_m05 ')
+    assert cmds[1].startswith('GPU=L40 SETTING=main SEED=0 ARMS=fedhello_fedavgm_m09 ')
+    assert any(c.startswith('GPU=RTX6000 SETTING=main SEED=1 ') for c in cmds)
+    assert any(c.startswith('GPU=L40S SETTING=budget_3_6_12 SEED=0 ') for c in cmds)  # no paired runs: alternation
+    assert all(len(c.split('ARMS=')[1].split()[0].split(':')) <= 2 for c in cmds)
+
+
+def test_submit_cp10_dry_run_pins_model_and_refuses_mix(tmp_path):
+    import shutil
+    import subprocess
+    repo = Path(__file__).resolve().parents[1]
+    (tmp_path / 'scripts').symlink_to(repo / 'scripts')
+    _paired_run(tmp_path, 'main', 'fedprism', 0, 'NVIDIA L40')
+    env = dict(os.environ, PATH=f'{Path(sys.executable).parent}:{os.environ["PATH"]}', SETTING='main', SEED='0',
+               ARMS='a:b:c', PACK='1', TIME='01:00:00')
+
+    def sub(gpu):
+        return subprocess.run(['bash', 'scripts/sbatch/submit_cp10.sh', '--dry-run'], cwd=tmp_path,
+                              env=dict(env, GPU=gpu), capture_output=True, text=True)
+    p = sub('L40')
+    assert p.returncode == 0, p.stdout + p.stderr
+    lines = [x for x in p.stdout.splitlines() if x.startswith('sbatch')]
+    assert len(lines) == 2 and all('--nodelist=aoraki18' in x and 'GPU_TYPE=L40,' in x for x in lines)
+    assert 'ARMS=a:b,' in lines[0] and 'ARMS=c,' in lines[1]
+    p = sub('L40S')
+    assert p.returncode == 3 and 'refusing' in p.stdout
+    shutil.rmtree(tmp_path / 'log')
+    p = sub('RTX6000')
+    assert p.returncode == 0 and 'aoraki_gpu_RTX6000' in p.stdout and '--nodelist' not in p.stdout
