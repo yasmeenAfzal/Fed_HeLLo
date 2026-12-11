@@ -5,6 +5,7 @@
 # Parameters (environment, via --export=ALL,...):
 #   SETTING  main (default) | budget_3_6_12 | k5 | r500      -> config/experiments/fedprism_cp10/<SETTING>/
 #   SEED     0 (default), 1, 2, ...
+#   ARMS     colon-separated arm names (sbatch --export splits on commas); the array index picks one (default: the five arms listed above)
 #   ENV_NAME fedhello (default)
 # GPU type: #SBATCH lines cannot read --export variables, so partition and QOS are set on the sbatch command line.
 # Use scripts/sbatch/submit_cp10.sh, which also refuses to put the arms of one (setting, seed) on two GPU types:
@@ -33,7 +34,8 @@ set -uo pipefail
 ENV_NAME="${ENV_NAME:-fedhello}"
 SETTING="${SETTING:-main}"
 SEED="${SEED:-0}"
-ARMS=(fedprism fedprism_nokalman fedhello fedhello_fedavgm_m05 fedhello_fedavgm_m09)
+ARMS_CSV="${ARMS:-fedprism:fedprism_nokalman:fedhello:fedhello_fedavgm_m05:fedhello_fedavgm_m09}"
+IFS=: read -r -a ARMS <<< "$ARMS_CSV"
 ARM="${ARMS[$SLURM_ARRAY_TASK_ID]}"
 CONFIG="experiments/fedprism_cp10/${SETTING}/cp10_${ARM}.yaml"
 [ -f "config/$CONFIG" ] || { echo "!! config/$CONFIG not found (SETTING=$SETTING)"; exit 2; }

@@ -22,6 +22,10 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
   server_momentum, server_lr   FedAvgM on the aggregated LoRA update (0 = off)
   fix_lr_decay, fix_freeze_match   bug-fix flags (§0.6), default off; same value for every arm
   prism_out        run directory for the JSONL logs (default: <log_path>/prism)
+  server_step      scalar multiplying the aggregated LoRA update before it is applied (and before FedAvgM);
+                   1.0 = current behaviour, available to every arm (CP-10d step-matched control)
+  prism_eval_stats evaluate with utils/prism_eval.py: same accuracy as test_vit plus the number of distinct
+                   predicted classes, predictive entropy and logit norm in eval.jsonl (default off)
   prism_val_holdout  number of CIFAR-100 training images held out as a validation set (0 = off). The set is
                    stratified (equal count per class), drawn from the ORIGINAL training indices with a fixed
                    generator (seed 0, purpose 'validation'), so it is the same for every arm and every seed. It is
@@ -42,6 +46,7 @@ from utils.model_utils import model_setup
 from utils.fim_calculator import FIMCalculator
 from utils.prism import make_generator, allocate_client, successive_sampling_pi
 from utils.prism_log import RunLogger
+from utils.prism_eval import prism_eval
 from test import test_vit
 
 from ..solver.local_solver import LocalUpdate
@@ -53,7 +58,7 @@ PRISM_DEFAULTS = dict(
     prism_eps=0.05, prism_beta=0.9, prism_beta_agg=0.9, prism_kmin=0.2, prism_trust=2.0, prism_q_rate=0.05,
     prism_kalman_coast=False, prism_contributor_rule='uploaded', prism_schedule='global',
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
-    prism_val_holdout=0,
+    prism_val_holdout=0, server_step=1.0, prism_eval_stats=False,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -379,9 +384,13 @@ def ffm_prism(args):
         head_before = {k: global_model[k].detach().cpu().clone() for k in global_model if 'classifier' in k}  # diag
         t3 = time.time()
         mom = float(cfg['server_momentum'])
-        if mom > 0:
+        sstep = float(cfg['server_step'])
+        if mom > 0 or sstep != 1.0:
             before = {k: global_model[k].detach().cpu().clone() for k in global_model if 'lora' in k or 'classifier' in k}
         global_model, diag = prism_average_lora(args, global_model, local_updates, metas, state, round_=t)
+        if sstep != 1.0:   # step-matched control: theta = old + server_step * (aggregate - old)
+            for k, old in before.items():
+                global_model[k] = old + sstep * (global_model[k].detach().cpu() - old)
         if mom > 0:
             for k, old in before.items():
                 step = global_model[k].detach().cpu() - old
@@ -395,10 +404,17 @@ def ffm_prism(args):
         t4 = time.time()
         net_glob.load_state_dict(global_model)
         net_glob.eval()
-        test_acc, _ = test_vit(copy.deepcopy(net_glob), dataset_test, args, t)
+        test_stats = val_stats = None
+        if cfg['prism_eval_stats']:
+            test_acc, test_stats = prism_eval(copy.deepcopy(net_glob), dataset_test, args, t)
+        else:
+            test_acc, _ = test_vit(copy.deepcopy(net_glob), dataset_test, args, t)
         val_acc = None
-        if holdout_set is not None:   # same model, same round; nothing reads val_acc to choose anything yet
-            val_acc, _ = test_vit(copy.deepcopy(net_glob), holdout_set, args, t)
+        if holdout_set is not None:   # same model, same round
+            if cfg['prism_eval_stats']:
+                val_acc, val_stats = prism_eval(copy.deepcopy(net_glob), holdout_set, args, t)
+            else:
+                val_acc, _ = test_vit(copy.deepcopy(net_glob), holdout_set, args, t)
         if test_acc > best_test_acc:
             best_test_acc = test_acc
             metric_keys['Accuracy'] = 1
@@ -442,7 +458,8 @@ def ffm_prism(args):
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
             })
         log.append('eval.jsonl', {'round': t, 'test_acc': float(test_acc), 'best_test_acc': float(best_test_acc),
-                                  'val_acc': None if val_acc is None else float(val_acc)})
+                                  'val_acc': None if val_acc is None else float(val_acc),
+                                  'test_stats': test_stats, 'val_stats': val_stats})
         if args.accelerator.is_local_main_process:
             print(f"[PRISM] r={t} loss={train_loss:.4f} test={test_acc:.4f} "
                   f"lam={np.mean(lams) if lams else float('nan'):.3f} K={np.mean(Ks) if Ks else float('nan'):.3f} "

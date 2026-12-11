@@ -1,7 +1,12 @@
 """CP-10c diagnosis of the Kalman failure at budgets 3/6/12, from logs only (no GPU, nothing is re-run).
 
 Usage:
-  python scripts/analysis/diagnose_kalman.py log/cp10_* [--seed 0] [--settings budget_3_6_12 main]
+  python scripts/analysis/diagnose_kalman.py <path> [<path> ...] [--target SETTING] [--reference SETTING] [--seed K]
+    <path>       run dirs, log/cp10_* result dirs, setting dirs, the experiments root or log/ (cp10_runs.py)
+    --target     setting that failed       (default budget_3_6_12; diagnostic runs: diag_budget_3_6_12)
+    --reference  setting that worked       (default main;          diagnostic runs: diag_main)
+    --seed       seed to compare           (default 0)
+  e.g. python scripts/analysis/diagnose_kalman.py log/ --target diag_budget_3_6_12 --reference diag_main
 
 Finds fedprism and fedprism_nokalman for each setting (same discovery rules as compare_cp10.py) and reports,
 from layers.jsonl / rounds.jsonl / eval.jsonl: the test/val curve; contributors C per layer-round (0, 1, >=2)
@@ -28,27 +33,23 @@ Every number is read from the logs. ||applied|| and the innovation norm are logg
 CP-10c; for older runs the script says the field is missing rather than estimating it.
 """
 import argparse
-import os
 import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare_cp10 import describe, jl  # noqa: E402
+from cp10_runs import jl, load_runs  # noqa: E402
 
 KMIN_DEFAULT = 0.2
 
 
-def find(roots, seed, settings):
+def find(paths, seed, settings):
     runs = {}
-    for root in map(Path, roots):
-        for d, _, files in os.walk(root, followlinks=True):
-            if 'rounds.jsonl' in files:
-                r = describe(Path(d), root)
-                if r['seed'] == seed and r['setting'] in settings and r['arm'] in ('fedprism', 'fedprism_nokalman'):
-                    r['layers'] = jl(Path(d) / 'layers.jsonl')
-                    runs[(r['setting'], r['arm'])] = r
+    for (setting, arm, k), r in load_runs(paths).items():
+        if k == seed and setting in settings and arm in ('fedprism', 'fedprism_nokalman'):
+            r['layers'] = jl(r['path'] / 'layers.jsonl')
+            runs[(setting, arm)] = r
     return runs
 
 
@@ -132,7 +133,7 @@ def ratio_ok(a, b, lo):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(usage=__doc__.split('Finds')[0])
     ap.add_argument('roots', nargs='+')
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--target', default='budget_3_6_12')

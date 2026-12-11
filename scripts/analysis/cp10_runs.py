@@ -1,0 +1,118 @@
+"""Shared run discovery for the CP-10 analysis scripts (compare_cp10.py, diagnose_kalman.py, gpu_of_group.py).
+
+Any argument may be:
+  - a run directory (the engine's prism*/ folder, holding rounds.jsonl / run_manifest.json),
+  - an sbatch result directory (log/cp10_<job>_seed<k>[/<setting>[/<arm>]]; links are followed),
+  - a setting directory or the experiments root (e.g. log/cifar100/.../fedprism/experiments/fedprism_cp10), or
+  - the whole log/ directory.
+Every run is identified from its own resolved path and manifest, never from the link names, so the same run
+reached twice (through a link and directly) is counted once.
+
+Path layout written by the engine: .../fedprism_cp10/[<setting>/]cp10_<arm>_<YYYY-MM-DD_hh-mm-ss>/prism[_<tag>]
+  setting: the folder holding cp10_<arm>.yaml; configs directly in fedprism_cp10/ are the first seed-0 run,
+           labelled 'main_noholdout'. Settings whose name starts with '_' (memory checks) are skipped.
+  seed:    manifest config 'seed'; older manifests lack it, then '_seed<k>' in the path, else 0 (flagged).
+"""
+import json
+import os
+import re
+from pathlib import Path
+
+_RUN_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d/prism[^/]*$')
+
+
+def jl(p):
+    p = Path(p)
+    if not p.exists():
+        return []
+    out = []
+    for x in p.read_text().splitlines():
+        if x.strip():
+            try:
+                out.append(json.loads(x))
+            except json.JSONDecodeError:   # a run killed mid-write can leave a partial last line
+                pass
+    return out
+
+
+def _is_run(d):
+    return (Path(d) / 'run_manifest.json').exists() or (Path(d) / 'rounds.jsonl').exists()
+
+
+def discover(paths):
+    """Resolved run directories under the given paths, deduplicated, sorted."""
+    seen = {}
+    for p in map(Path, paths):
+        if not p.exists():
+            print(f'WARNING: {p} does not exist')
+            continue
+        if _is_run(p):
+            seen[str(p.resolve())] = p.resolve()
+            continue
+        for d, dirs, files in os.walk(p, followlinks=True):
+            if 'run_manifest.json' in files or 'rounds.jsonl' in files:
+                r = Path(d).resolve()
+                seen[str(r)] = r
+                dirs[:] = []
+    return [seen[k] for k in sorted(seen)]
+
+
+def describe(run_dir):
+    run_dir = Path(run_dir).resolve()
+    man = {}
+    if (run_dir / 'run_manifest.json').exists():
+        try:
+            man = json.loads((run_dir / 'run_manifest.json').read_text())
+        except json.JSONDecodeError:
+            man = {}
+    conf = man.get('config', {}) or {}
+    notes = []
+    m = _RUN_RE.search(str(run_dir))
+    if not m:
+        return None
+    setting = (m.group(1) or 'main_noholdout').split('/')[-1]
+    if setting.startswith('_'):
+        return None
+    arm = m.group(2)
+    seed = conf.get('seed')
+    if seed is None:
+        ms = re.search(r'_seed(\d+)', str(run_dir))
+        seed = int(ms.group(1)) if ms else 0
+        notes.append('seed not in manifest, ' + ('taken from the path' if ms else 'assumed 0'))
+    rounds, ev = jl(run_dir / 'rounds.jsonl'), jl(run_dir / 'eval.jsonl')
+    expected = conf.get('round')
+    complete = expected is not None and len(rounds) >= int(expected)
+    if expected is None:
+        notes.append('expected round count not in manifest')
+    gpu = man.get('gpu')
+    return dict(arm=arm, setting=setting, seed=int(seed), man=man, path=run_dir, notes=notes, rounds=rounds, ev=ev,
+                n_rounds=len(rounds), expected_rounds=expected, complete=complete, gpu=gpu,
+                job=man.get('slurm_job_id'), start=man.get('start_time', ''))
+
+
+def load_runs(paths, verbose=True):
+    """{(setting, arm, seed): run}. Duplicates keep the later start time, loudly."""
+    runs = {}
+    for d in discover(paths):
+        r = describe(d)
+        if r is None:
+            continue
+        key = (r['setting'], r['arm'], r['seed'])
+        if key in runs:
+            old = runs[key]
+            keep = r if r['start'] >= old['start'] else old
+            print(f'WARNING: two runs for {key}: {old["path"]} and {r["path"]}; using the later one ({keep["path"]})')
+            runs[key] = keep
+        else:
+            runs[key] = r
+    if verbose:
+        print(f'{"setting":20s} {"arm":26s} {"seed":>4s} {"rounds":>9s} {"job":>9s}  gpu')
+        for (s, a, k), r in sorted(runs.items()):
+            exp = '?' if r['expected_rounds'] is None else r['expected_rounds']
+            flag = '' if r['complete'] else '   <-- INCOMPLETE' if r['expected_rounds'] is not None else ''
+            print(f'{s:20s} {a:26s} {k:4d} {r["n_rounds"]:>4d}/{str(exp):<4s} {str(r["job"]):>9s}  {r["gpu"]}{flag}')
+        for r in runs.values():
+            if r['expected_rounds'] is not None and not r['complete']:
+                print(f'WARNING: INCOMPLETE run {r["setting"]}/{r["arm"]}/seed {r["seed"]}: '
+                      f'{r["n_rounds"]} of {r["expected_rounds"]} rounds ({r["path"]})')
+    return runs

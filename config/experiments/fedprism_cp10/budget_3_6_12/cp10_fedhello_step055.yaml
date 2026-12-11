@@ -1,0 +1,8 @@
+_base_ : ['./setting.yaml']
+# Arm (CP-10d step-matched control, for symmetry): Fed-HeLLo with the aggregated update scaled by 0.55
+# (fixed a priori, not tuned).
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform
+server_step: 0.55

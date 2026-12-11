@@ -1,24 +1,15 @@
 """Print the GPU names recorded in the manifests of one (setting, seed) group, one per line (used by submit_cp10.sh).
 
-Usage: python scripts/analysis/gpu_of_group.py <setting> <seed> log/cp10_*
+Usage: python scripts/analysis/gpu_of_group.py <setting> <seed> <path> [<path> ...]
 """
-import os
 import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare_cp10 import describe  # noqa: E402
+from cp10_runs import load_runs
 
 
-def main(setting, seed, roots):
-    names = set()
-    for root in map(Path, roots):
-        for d, _, files in os.walk(root, followlinks=True):
-            if 'run_manifest.json' in files:
-                r = describe(Path(d), root)
-                if r['setting'] == setting and r['seed'] == int(seed):
-                    names.add(str(r['man'].get('gpu')))
-    for n in sorted(names):
+def main(setting, seed, paths):
+    runs = load_runs(paths, verbose=False)
+    for n in sorted({str(r['gpu']) for (s, _, k), r in runs.items() if s == setting and k == int(seed)}):
         print(n)
 
 

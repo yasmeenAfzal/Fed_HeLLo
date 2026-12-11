@@ -163,3 +163,38 @@ both settings) and is on hold, not implemented.
 ### Diagnostic runs (diagnostic only, never results)
 `config/experiments/fedprism_cp10/diag_main/` and `diag_budget_3_6_12/`: 30 rounds, seed 0, fedprism and
 fedprism_nokalman. Labelled `diag_*` by compare_cp10.py, so they are never pooled with result settings.
+
+## CP-10d (2026-12-11)
+
+### Findings from the diagnostic runs (diag_cp10c_v3: 30 rounds, seed 0, RTX PRO 6000)
+Numbers from Yasmeen's `diagnose_kalman.py` output (diag_cp10c_v3.txt).
+- H1 to H6 are NOT supported. K mean about 0.50, R/P_pred about 1.0, no clipping, no Q collapse, coverage gaps of
+  at most 1 round.
+- Consecutive aggregated updates are almost orthogonal: the median cos(z_t, z_t-1) is 0.01 to 0.07 in the Kalman arm
+  and -0.04 to -0.08 without Kalman, for both LoRA factors and in both settings. The premise of the random-walk
+  state model, a slowly varying update, does not hold in this regime.
+- So the temporal stage acts as (a) a uniform step shrinkage, ||applied||/||A|| = 0.52 to 0.65 in BOTH settings,
+  and (b) the injection of a stale, nearly orthogonal component, cos(applied, z) = 0.81 to 0.89.
+- The same seed on RTX PRO 6000 and on L40S gives very different budget_3_6_12 trajectories (round 30: 0.174 vs
+  0.135 with Kalman; 0.195 vs 0.253 without). Single-seed budget results are not reliable; budget_3_6_12 needs at
+  least 3 seeds before any effect size is claimed, and every arm of a comparison must share the GPU type.
+- Single-class collapse (test accuracy exactly 0.010) recurs in the budget Kalman arm (rounds 6 and 7); in main
+  BOTH arms dip to 0.011 at round 3, so that dip is not specific to the Kalman stage.
+- The classifier head is never uploaded and never changes (maximum change 0.0) in every arm.
+
+**Plain statement.** The temporal Kalman stage, as specified, is not supported by the data. Its benefit in the main
+setting may be explained by the effective step size alone. This is tested by the step-matched control below, not
+assumed.
+
+### Step-matched control (patch 0007a)
+`server_step` (default 1.0, the current behaviour; available to every arm) multiplies the aggregated LoRA update
+before it is applied and before any FedAvgM step: theta <- theta_old + server_step * (aggregate - theta_old).
+New arms, in `main/` and `budget_3_6_12/`:
+- `fedprism_nokalman_step055`: FedPRISM without Kalman, server_step 0.55;
+- `fedhello_step055`: Fed-HeLLo, server_step 0.55 (symmetry).
+0.55 is fixed a priori as the median ||applied||/||A|| measured above; it is not tuned. Question answered: is
+FedPRISM's gain over no-Kalman only a smaller step? If fedprism_nokalman_step055 matches the Kalman arm, yes.
+
+From this patch on, evaluation in the CP-10 settings also logs the number of distinct predicted classes, the
+predictive entropy and the logit norm (`test_stats` / `val_stats` in eval.jsonl); the accuracy is computed by the
+same loop and is unchanged (tested).

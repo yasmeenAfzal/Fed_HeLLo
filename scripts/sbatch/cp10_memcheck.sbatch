@@ -1,5 +1,6 @@
 #!/bin/bash
-# 2-round GPU memory check before using a GPU type (RTX6000: 24 GB, against 48 GB on L40S).
+# 2-round GPU memory check before using a GPU type (aoraki_gpu_RTX6000 nodes: RTX PRO 6000 Blackwell, 96 GB;
+# L40S: 48 GB).
 # Task 0: main/fedhello with the FIM pass forced into round 1 (the heaviest step: per-sample backward passes).
 # Task 1: main/fedprism (PRISM allocation, Kalman). Settings change the round count or budgets, not the peak.
 # Submit (you run this):
