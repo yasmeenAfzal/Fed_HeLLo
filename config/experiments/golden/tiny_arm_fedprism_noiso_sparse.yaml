@@ -1,0 +1,6 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d test only: sparse test evaluation WITHOUT isolation (shows why isolation is needed).
+prism_eval_schedule: sparse
+prism_eval_test_every: 2
+prism_eval_test_last: 0
+round: 4

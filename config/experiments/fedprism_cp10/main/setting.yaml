@@ -5,3 +5,11 @@ prism_val_holdout: 5000
 
 # CP-10d: evaluation also logs distinct predicted classes, predictive entropy and logit norm (accuracy unchanged)
 prism_eval_stats: true
+
+# CP-10d (patch 0007c) evaluation schedule, for every arm and every setting that inherits this file:
+# val every round; test every 5 rounds and in each of the last 10 rounds (the final metric, the mean of the last 10
+# test rounds, is unchanged). Evaluation is isolated from the training RNG, so the schedule cannot change training.
+# Runs made before 0007c used every-round evaluation without isolation; compare_cp10.py reports them as NOT PAIRED
+# with runs made after it.
+prism_eval_schedule: sparse
+prism_eval_isolate_rng: true

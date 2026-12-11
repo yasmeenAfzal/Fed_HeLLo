@@ -198,3 +198,27 @@ FedPRISM's gain over no-Kalman only a smaller step? If fedprism_nokalman_step055
 From this patch on, evaluation in the CP-10 settings also logs the number of distinct predicted classes, the
 predictive entropy and the logit norm (`test_stats` / `val_stats` in eval.jsonl); the accuracy is computed by the
 same loop and is unchanged (tested).
+
+### Efficiency (patch 0007c): faster, results unchanged
+- **Packing.** `PACK=1 scripts/sbatch/submit_cp10.sh` runs the arms of one (setting, seed) group concurrently on
+  one GPU, one process per arm (`cp10_pack.sbatch`). Memory guard: n_arms x 18.5 GB <= 0.9 x GPU memory, checked
+  when submitting and again on the node. That gives 2 arms per job on L40S (48 GB) and 4 on RTX PRO 6000 (96 GB):
+  5 x 18.5 = 92.5 GB is above 0.9 x 96 GB = 86.4 GB, so a 5-arm group is 2 jobs on the same GPU type. 8 CPUs and
+  32 GB host memory per arm; OMP/MKL threads = CPUs / arms; per-arm exit codes in cp10pack_<job>_exit.tsv.
+- **Evaluation schedule (every arm, from this patch on).** val every round; test every 5 rounds and in each of the
+  last 10 rounds. The final metric (mean test accuracy of the last 10 rounds) is unchanged. Rounds-to-target is
+  computed on val (pre-registered). Evaluation saves and restores the torch CPU/CUDA RNG states, because each
+  evaluation's DataLoader draws a seed from the torch RNG: without isolation a skipped evaluation would change the
+  training data order (shown by a test). The evaluation batch size and precision are unchanged.
+- **Staging and timestamps.** The Hugging Face cache is copied to node-local scratch at job start when it is at most
+  30 GB and the disk has room (otherwise the shared cache is used and the log says so). `timeline.jsonl` records
+  absolute times for engine start, data ready, model ready, each round start/end (with evaluation seconds) and each
+  FIM pass; the pack job writes its own job timeline (start, staging done, launches, ends).
+- **Unchanged:** training batch size, num_workers, data order, augmentation RNG, seeds, cudnn flags, lr, rounds.
+- **Guard test** (`scripts/sbatch/cp10_guard.sbatch`, one GPU per run): main fedprism, seed 0, 3 rounds, alone
+  with every-round evaluation, against the same run packed next to Fed-HeLLo with sparse evaluation; train loss and
+  global LoRA weights must agree within 1e-6 in every round. It must pass on a GPU type before PACK=1 is used
+  for results on that type. Goldens and regression tests stay pinned to L40.
+- Every manifest records the GPU name, compute capability, memory, pack size and requested GPU type.
+- Runs made before this patch (every-round evaluation, no isolation) are reported as NOT PAIRED with runs made
+  after it.

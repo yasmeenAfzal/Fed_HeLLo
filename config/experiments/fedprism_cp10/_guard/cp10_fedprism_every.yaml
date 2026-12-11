@@ -1,0 +1,6 @@
+_base_ : ['../main/cp10_fedprism.yaml']
+# GUARD TEST ONLY (patch 0007c), never a result: 3 rounds, unpacked, test evaluated every round.
+round: 3
+prism_eval_schedule: every
+prism_eval_isolate_rng: true
+prism_save_lora: 3

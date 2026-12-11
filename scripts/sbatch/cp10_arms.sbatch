@@ -24,7 +24,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
-#SBATCH --time=12:00:00
+#SBATCH --time=03:00:00
 #SBATCH --array=0-4
 #SBATCH --signal=USR1@600
 #SBATCH --output=cp10_%A_%a.out

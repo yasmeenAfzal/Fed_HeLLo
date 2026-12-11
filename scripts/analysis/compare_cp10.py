@@ -24,7 +24,7 @@ from cp10_runs import load_runs
 ARM_ORDER = ['fedprism', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055',
              'fedhello', 'fedhello_step055', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedhello_fedavgm']
 SETTINGS = ['main', 'budget_3_6_12', 'k5', 'r500']
-PAIRED_KEYS = ['fix_freeze_match', 'fix_lr_decay', 'prism_schedule', 'prism_val_holdout']
+PAIRED_KEYS = ['fix_freeze_match', 'fix_lr_decay', 'prism_schedule', 'prism_val_holdout', 'prism_eval_isolate_rng']
 
 
 def last10(xs):

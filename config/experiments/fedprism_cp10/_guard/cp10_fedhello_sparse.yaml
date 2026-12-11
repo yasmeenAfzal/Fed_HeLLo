@@ -1,0 +1,7 @@
+_base_ : ['../main/cp10_fedhello.yaml']
+# GUARD TEST ONLY (patch 0007c): the second process packed next to cp10_fedprism_sparse.yaml.
+round: 3
+prism_eval_schedule: sparse
+prism_eval_test_every: 2
+prism_eval_test_last: 0
+prism_eval_isolate_rng: true

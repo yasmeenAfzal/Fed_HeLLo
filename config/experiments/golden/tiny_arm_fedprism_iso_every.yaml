@@ -1,0 +1,4 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d test only: every-round evaluation with the training RNG isolated from evaluation.
+prism_eval_isolate_rng: true
+round: 4

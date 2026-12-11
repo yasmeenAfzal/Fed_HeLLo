@@ -26,6 +26,11 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    1.0 = current behaviour, available to every arm (CP-10d step-matched control)
   prism_eval_stats evaluate with utils/prism_eval.py: same accuracy as test_vit plus the number of distinct
                    predicted classes, predictive entropy and logit norm in eval.jsonl (default off)
+  prism_eval_schedule  every (default: test and val every round) | sparse (val every round; test every
+                   prism_eval_test_every rounds and in each of the last prism_eval_test_last rounds)
+  prism_eval_isolate_rng  save the torch CPU/CUDA RNG state before evaluation and restore it after, so the
+                   evaluation schedule cannot change training (default off: the equivalence path is unchanged)
+  prism_save_lora  save the global LoRA tensors after each of the first N rounds to <run_dir>/lora_r<t>.pt (guard test)
   prism_val_holdout  number of CIFAR-100 training images held out as a validation set (0 = off). The set is
                    stratified (equal count per class), drawn from the ORIGINAL training indices with a fixed
                    generator (seed 0, purpose 'validation'), so it is the same for every arm and every seed. It is
@@ -58,7 +63,8 @@ PRISM_DEFAULTS = dict(
     prism_eps=0.05, prism_beta=0.9, prism_beta_agg=0.9, prism_kmin=0.2, prism_trust=2.0, prism_q_rate=0.05,
     prism_kalman_coast=False, prism_contributor_rule='uploaded', prism_schedule='global',
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
-    prism_val_holdout=0, server_step=1.0, prism_eval_stats=False,
+    prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
+    prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -132,6 +138,8 @@ def _cfg(args):
             raise NotImplementedError(f'{k} is not implemented in the fast-track engine')
     if c['prism_alloc'] not in ('prism', 'fedhello', 'uniform'):
         raise ValueError(c['prism_alloc'])
+    if c['prism_eval_schedule'] not in ('every', 'sparse'):
+        raise ValueError(c['prism_eval_schedule'])
     if c['prism_schedule'] not in ('global', 'private'):
         raise ValueError(c['prism_schedule'])
     return c
@@ -199,6 +207,7 @@ def ffm_prism(args):
         raise NotImplementedError('the FedPRISM engine needs integer layer budgets (heterogeneous_group*_lora)')
 
     # ------------------------------------------------------------------ setup: as ffm_fedavg_depthffm_fim
+    tl = {'engine_start': time.time()}   # absolute timestamps (epoch seconds) for timeline.jsonl
     n_hold = int(cfg['prism_val_holdout'])
     holdout_set, holdout_idx = None, None
     if n_hold > 0:
@@ -206,9 +215,11 @@ def ffm_prism(args):
     else:
         parts = load_partition(args)
     args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = parts
+    tl['data_ready'] = time.time()
     args.logger.info('num. of users:{}'.format(len(dict_users)), main_process_only=True)
     args, net_glob, global_model, args.dim = model_setup(args)
     args.logger.info('model dim: ' + str(args.dim), main_process_only=True)
+    tl['model_ready'] = time.time()
     data_loader_list = []
     for i in range(args.num_users):
         dataset = DatasetSplit(dataset_train, dict_users[i], args)
@@ -261,6 +272,8 @@ def ffm_prism(args):
                   {'n': int(len(holdout_idx)), 'seed': VAL_HOLDOUT_SEED,
                    'sha256_indices': __import__('hashlib').sha256(np.asarray(holdout_idx, np.int64).tobytes()).hexdigest()}})
     pi_cache = {}
+    for k, v in tl.items():
+        log.append('timeline.jsonl', {'event': k, 't': v})
     best_test_acc = 0.0
     metric_keys = {'Accuracy': 0, 'F1': 0, 'Macro_F1': 0, 'Micro_F1': 0}
     pi_all = np.zeros((args.num_users, l))
@@ -268,6 +281,7 @@ def ffm_prism(args):
     for t in range(args.round):
         times = {}
         t0 = time.time()
+        log.append('timeline.jsonl', {'event': 'round_start', 'round': t, 't': t0})
         # -------------------------------------------------------------- allocation, part 1 (before selection)
         q = None
         if cfg['prism_alloc'] == 'fedhello':
@@ -284,6 +298,7 @@ def ffm_prism(args):
                 gpu_lock.acquire()
                 calc = FIMCalculator(args, copy.deepcopy(net_glob), dataset_fim)
                 fim = calc.compute_fim(empirical=True, verbose=True, every_n=None)
+                log.append('timeline.jsonl', {'event': 'fim_done', 'round': t, 't': time.time()})
                 gpu_lock.release()
                 if keep_torch:
                     torch.set_rng_state(cpu_state)
@@ -405,23 +420,38 @@ def ffm_prism(args):
         net_glob.load_state_dict(global_model)
         net_glob.eval()
         test_stats = val_stats = None
-        if cfg['prism_eval_stats']:
+        if cfg['prism_eval_isolate_rng']:   # evaluation must not move the training RNG streams
+            rng_cpu = torch.get_rng_state()
+            rng_cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        do_test = (cfg['prism_eval_schedule'] == 'every' or (t + 1) % int(cfg['prism_eval_test_every']) == 0
+                   or t >= args.round - int(cfg['prism_eval_test_last']))
+        test_acc = None
+        if do_test and cfg['prism_eval_stats']:
             test_acc, test_stats = prism_eval(copy.deepcopy(net_glob), dataset_test, args, t)
-        else:
+        elif do_test:
             test_acc, _ = test_vit(copy.deepcopy(net_glob), dataset_test, args, t)
+        t_test = time.time() - t4
         val_acc = None
         if holdout_set is not None:   # same model, same round
             if cfg['prism_eval_stats']:
                 val_acc, val_stats = prism_eval(copy.deepcopy(net_glob), holdout_set, args, t)
             else:
                 val_acc, _ = test_vit(copy.deepcopy(net_glob), holdout_set, args, t)
-        if test_acc > best_test_acc:
+        if cfg['prism_eval_isolate_rng']:
+            torch.set_rng_state(rng_cpu)
+            if rng_cuda is not None:
+                torch.cuda.set_rng_state_all(rng_cuda)
+        if test_acc is not None and test_acc > best_test_acc:
             best_test_acc = test_acc
             metric_keys['Accuracy'] = 1
         times['eval'] = time.time() - t4
+        times['eval_test'], times['eval_val'] = t_test, times['eval'] - t_test
         times['round'] = time.time() - t0
-        args.logger.info('t {:3d}: train_loss = {:.3f}, norm = {:.3f}, test_acc = {:.3f}'.format(
-            t, train_loss, norm, test_acc), main_process_only=True)
+        args.logger.info('t {:3d}: train_loss = {:.3f}, norm = {:.3f}, test_acc = {}'.format(
+            t, train_loss, norm, 'skipped' if test_acc is None else f'{test_acc:.3f}'), main_process_only=True)
+        if int(cfg['prism_save_lora']) > t and args.accelerator.is_local_main_process:
+            torch.save({k: v.detach().cpu().clone() for k, v in global_model.items() if 'lora' in k},
+                       os.path.join(run_dir, f'lora_r{t}.pt'))
 
         # -------------------------------------------------------------- logging (no RNG)
         lams = [d['lam'] for d in diag.values() if d.get('C', 0) >= 1 and d.get('lam') == d.get('lam')]
@@ -457,11 +487,14 @@ def ffm_prism(args):
                 'sigma2_per_tier': stj.sigma2_tier, 'b_hat': stj.b, 'sigma_fallback': d.get('sigma_fallback'),
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
             })
-        log.append('eval.jsonl', {'round': t, 'test_acc': float(test_acc), 'best_test_acc': float(best_test_acc),
+        log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})
+        log.append('eval.jsonl', {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
+                                  'best_test_acc': float(best_test_acc),
                                   'val_acc': None if val_acc is None else float(val_acc),
                                   'test_stats': test_stats, 'val_stats': val_stats})
         if args.accelerator.is_local_main_process:
-            print(f"[PRISM] r={t} loss={train_loss:.4f} test={test_acc:.4f} "
+            print(f"[PRISM] r={t} loss={train_loss:.4f} test={'-' if test_acc is None else f'{test_acc:.4f}'} "
+                  f"val={'-' if val_acc is None else f'{val_acc:.4f}'} "
                   f"lam={np.mean(lams) if lams else float('nan'):.3f} K={np.mean(Ks) if Ks else float('nan'):.3f} "
                   f"up={bytes_up / 2**20:.1f}MB t={times['round']:.1f}s agg={times['aggregate']:.2f}s", flush=True)
         args.accelerator.wait_for_everyone()
