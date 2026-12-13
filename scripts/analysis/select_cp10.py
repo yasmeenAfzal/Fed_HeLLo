@@ -16,6 +16,10 @@ Rules (do not change after the runs have started):
               TIE (0.001), the simpler one wins, in the order of SIMPLICITY below
   --protocol s2b (pre-registered 2026-12-13, docs/PRISM.md "S2b"): candidates fedprism_s2, fedprism_s2b; seeds
               0-4; same score, no-collapse rule and TIE; a tie goes to fedprism_s2b (simpler fallback)
+  --protocol s2c (pre-registered 2026-12-14, docs/PRISM.md "S2c"): candidates fedprism_s2, fedprism_s2b,
+              fedprism_s2c; settings main, budget_3_6_12, k5; seeds 0-4 (15 runs per candidate); same score,
+              no-collapse rule and TIE; tie order S2b, S2c, S2. --protocol s2b_k5: the same without S2c (used if the
+              pre-registered hypothesis H is not supported by the diagnosis). Supersedes --protocol s2b.
   refusal     any missing or incomplete run, missing val accuracy or val_stats, or a (setting, seed) group whose
               candidates ran on different GPU types: no choice is printed (exit code 2)
 """
@@ -29,10 +33,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cp10_runs import load_runs  # noqa: E402
 
 CANDIDATES = ['fedprism_kalman_v1', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055']
-SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2b', 'fedprism_s2',
-              'fedprism_kalman_v1']
-PROTOCOLS = {'cp10d': (CANDIDATES, [0, 1, 2]), 's2b': (['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4])}
 SETTINGS = ['main', 'budget_3_6_12']
+SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2b', 'fedprism_s2c',
+              'fedprism_s2', 'fedprism_kalman_v1']
+PROTOCOLS = {   # name: (candidates, seeds, settings)
+    'cp10d': (CANDIDATES, [0, 1, 2], SETTINGS),
+    's2b': (['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4], SETTINGS),                     # 0012, superseded
+    's2c': (['fedprism_s2', 'fedprism_s2b', 'fedprism_s2c'], [0, 1, 2, 3, 4], ['main', 'budget_3_6_12', 'k5']),
+    's2b_k5': (['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4], ['main', 'budget_3_6_12', 'k5']),   # if H fails
+}
 TIE = 0.001
 COLLAPSE_AFTER = 2
 
@@ -46,8 +55,9 @@ def collapsed_rounds(ev):
     return [e['round'] for e in ev if e['round'] > COLLAPSE_AFTER and (e.get('val_stats') or {}).get('n_classes_pred') == 1]
 
 
-def select(runs, seeds, n_rounds, out=print, candidates=None):
+def select(runs, seeds, n_rounds, out=print, candidates=None, settings=None):
     CANDIDATES = candidates or globals()['CANDIDATES']
+    SETTINGS = settings or globals()['SETTINGS']
     problems, score, rows, collapse = [], {}, {}, {}
     for (s, k) in [(s, k) for s in SETTINGS for k in seeds]:
         gpus = set()
@@ -102,14 +112,14 @@ def main():
     ap.add_argument('--protocol', choices=sorted(PROTOCOLS), default='cp10d')
     ap.add_argument('--seeds', type=int, nargs='+', default=None, help="default: the protocol's seeds")
     a = ap.parse_args()
-    cands, seeds = PROTOCOLS[a.protocol]
+    cands, seeds, settings = PROTOCOLS[a.protocol]
     a.seeds = a.seeds if a.seeds is not None else seeds
     runs = load_runs(a.paths)
-    best = select(runs, a.seeds, a.rounds, candidates=cands)
+    best = select(runs, a.seeds, a.rounds, candidates=cands, settings=settings)
     if best is None:
         sys.exit(2)
     print('\nTest accuracy (mean of the last 10 rounds), reported AFTER the choice, not used for it:')
-    for s in SETTINGS:
+    for s in settings:
         for c in cands:
             t = [last10(runs[(s, c, k)]['ev'], 'test_acc') for k in a.seeds]
             t = [x for x in t if x is not None]

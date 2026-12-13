@@ -34,6 +34,8 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    s2 (correlation-gated Kalman stage, needs prism_kalman true; closed gate -> S1) |
                    s2b (as s2, but a closed gate applies the plain estimate, i.e. the no-Kalman update);
                    CP-10d, see docs/PRISM.md
+  prism_ess_guard  default false. true (S2c, needs prism_stage2 s2b): in the adaptive blend, a layer-round whose
+                   Hajek weights have Kish ESS < 2 uses Eq. 3 (lambda = 0); CP-10d 0013, see docs/PRISM.md
   prism_drift      client-drift metrics against a rank-prism_drift_rank (64) all-layer LoRA oracle per client
                    (utils/drift.py, drift.jsonl); logging only, training unchanged; doubles local compute.
                    prism_drift_save_rounds: rounds whose per-epoch dW factors are saved (default none)
@@ -76,7 +78,7 @@ PRISM_DEFAULTS = dict(
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
     prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
     prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
-    prism_stage2=None, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
+    prism_stage2=None, prism_ess_guard=False, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -162,6 +164,8 @@ def _cfg(args):
         raise ValueError('prism_stage2 s1 replaces the Kalman stage: set prism_kalman false')
     if c['prism_stage2'] in ('s2', 's2b') and not c['prism_kalman']:
         raise ValueError(f"prism_stage2 {c['prism_stage2']} gates the Kalman stage: set prism_kalman true")
+    if c['prism_ess_guard'] and (c['prism_stage2'] != 's2b' or c['prism_agg'] != 'adaptive'):
+        raise ValueError('prism_ess_guard (S2c) needs prism_stage2 s2b and prism_agg adaptive')
     if c['prism_drift'] and not c['fix_freeze_match']:
         raise ValueError('prism_drift needs fix_freeze_match true (the per-epoch hook lives in LocalUpdateExactFreeze)')
     return c
@@ -281,7 +285,8 @@ def ffm_prism(args):
                              weighting=cfg['weighting'], beta=cfg['prism_beta'], beta_agg=cfg['prism_beta_agg'],
                              kmin=cfg['prism_kmin'], trust=cfg['prism_trust'], rho=cfg['prism_q_rate'],
                              sigma_mode=cfg['prism_sigma'], coast=bool(cfg['prism_kalman_coast']),
-                             contributor_rule=cfg['prism_contributor_rule'], stage2=cfg['prism_stage2'])
+                             contributor_rule=cfg['prism_contributor_rule'], stage2=cfg['prism_stage2'],
+                             ess_guard=bool(cfg['prism_ess_guard']))
     if len(state.layers) != l:
         raise ValueError(f'model has {len(state.layers)} LoRA layers, config lora_layer = {l}')
     solver_cls = LocalUpdateExactFreeze if cfg['fix_freeze_match'] else LocalUpdate
@@ -555,6 +560,10 @@ def ffm_prism(args):
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
                 's1_factor': d.get('s1_factor'), 's1_var': d.get('s1_var'), 's2_gate': d.get('s2_gate'),
                 's2_t': d.get('s2_t'), 's2_n': d.get('s2_n'), 's2_applied': d.get('s2_applied'),
+                # CP-10d 0013, logging only: blend weights of A (Kish ESS of the final / Hajek / Eq. 3 weights,
+                # largest final weight), lambda_star's relative guard, and the S2c ESS guard
+                'w_max': d.get('w_max'), 'ess_f': d.get('ess_f'), 'ess_h': d.get('ess_h'), 'ess_3': d.get('ess_3'),
+                'lam_guard': d.get('lam_guard'), 'ess_guard': d.get('ess_guard', False),
             })
         if drift_row is not None:
             log.append('drift.jsonl', drift_row)

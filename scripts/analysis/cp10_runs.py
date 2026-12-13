@@ -33,6 +33,8 @@ def canonical_arm(path_arm, man):
         return path_arm
     p = man.get('prism', {}) or {}
     st = p.get('prism_stage2')
+    if st == 's2b' and p.get('prism_ess_guard'):
+        return 'fedprism_s2c'
     if st in ('s1', 's2', 's2b'):
         return 'fedprism_' + st
     if p.get('prism_kalman') is False:

@@ -609,3 +609,59 @@ together with the table, before the k5 jobs.
 - **Reporting rule from now on:** both metrics are reported everywhere (compare_cp10.py prints the best-over-rounds
   test accuracy, and the paired difference in it, next to the last-10 mean). Every claim stays on the
   pre-registered last-10 mean. With sparse evaluation the best is over evaluated rounds only.
+
+## k5 instability and the S2c candidate (2026-12-14, patch 0013; pre-registered before the diagnosis is run)
+Source: Yasmeen's results log of 2026-12-14. k5, seeds 0-4: fedprism_nokalman seed 1 collapsed (-17.6 points vs
+Fed-HeLLo; mean -1.5 +- 9.3). The instability is therefore not only in the Kalman stage, and S2b's closed-gate
+fallback is exactly this estimator. Reproduction results moved to docs/REPRODUCTION.md.
+
+### Diagnosis (before any S2 / S2b / S2c selection)
+`python scripts/analysis/diagnose_budget.py log/ --setting k5 --seeds 1 --arm fedprism_nokalman --weights`
+prints, for k5 seed 1 no-Kalman against every other arm of its group: when it falls behind, train loss, val,
+distinct predicted classes and logit norm around it (D4/D5), and D6: per layer-round C, lambda* (and how often its
+relative guard fires), the Kish ESS of the final, Hajek and Eq. 3 weights, the largest weight, sigma fallbacks,
+zero-delta contributors and ||A|| / the layer's median ||A||; before / in / after the window, in rounds 0-19, per
+layer in the window, and the same for the other k5 seeds of no-Kalman (reference). Runs before this patch do not log
+the weights; for them D6 recomputes them from the logs (pi from the previous round's s_j by water-filling, the
+contributors, the weights, the logged lambda). The recomputation was checked against the logged values on the CPU
+engine (`test_engine_weight_logging_matches_offline_recomputation`). From this patch on every PRISM run logs
+w_max, ess_f, ess_h, ess_3, lam_guard and ess_guard in layers.jsonl (logging only).
+
+**Hypothesis H (pre-registered).** The HT/Hajek blend with very few contributors gives high-variance updates early:
+the collapse of k5 seed 1 no-Kalman starts in layer-rounds whose blend weights have fewer than 2 effective
+contributors.
+**H counts as supported only if all three hold** (descriptive, from the D6 output; no test, no threshold tuned):
+- (a) in the window, the fraction of layer-rounds with ESS_f < 2 is higher than the mean of the same fraction in
+  the reference seeds over the same rounds;
+- (b) in the window, the median ESS_f on the top-10% ||A|| / median layer-rounds is lower than on the rest;
+- (c) most (> 50%) of the ESS_f < 2 layer-rounds in the window have C >= 2 (only there can a weighting rule act;
+  with C = 1 every estimator applies the single delta).
+The output is pasted here as reported, with the verdict, before any selection run is submitted.
+
+### S2c (defined now, before the diagnosis; used only if H is supported)
+- Definition: S2b plus one rule in the adaptive blend: a layer-round with C >= 2 whose Hajek weights have Kish ESS
+  < 2 uses the Eq. 3 average (lambda = 0) instead of lambda*. Everything else is S2b. Flag `prism_ess_guard: true`
+  (needs prism_stage2 s2b and prism_agg adaptive); configs `cp10_fedprism_s2c.yaml` in main, budget_3_6_12 and k5.
+- Why this rule: Var(sum w_i x_i) = sigma^2 sum w_i^2 = sigma^2 / ESS, so a weighting with ESS < 2 has more variance
+  than the average of two equal-weight contributions. The threshold 2 is the minimum the method already requires for
+  any same-round statistic (C >= 2), applied to the effective rather than the raw count. It is not tuned, and no
+  other value is tried. Eq. 3 is the fallback because it is Fed-HeLLo's own estimator, with the largest ESS for
+  uniform weights.
+- Limits, stated in advance: the rule cannot act on C = 1 layer-rounds, and it changes the input of the Kalman
+  stage, so it also changes S2c's gate-open rounds relative to S2b.
+- Verified on CPU: the guard fires exactly when ESS_h < 2 and then lambda = 0; otherwise S2c = S2b
+  (`tests/test_cp10d_stage2.py`).
+
+### Selection: S2 vs S2b vs S2c in ONE run (pre-registered; supersedes the 0012 S2 vs S2b protocol)
+- Candidates: fedprism_s2, fedprism_s2b, fedprism_s2c (S2c only if H is supported; otherwise S2 vs S2b,
+  `--protocol s2b_k5`). Settings: main, budget_3_6_12, k5. Seeds 0-4. Validation only.
+- Score: pooled mean over the 15 runs of each candidate of the mean val accuracy of the last 10 rounds. Eligible: no
+  collapse (no evaluated round > 2 with a single predicted class). Highest eligible score wins; differences < 0.001
+  are ties, resolved in the order S2b, S2c, S2 (simplest fallback first).
+  `python scripts/analysis/select_cp10.py log/ --protocol s2c` (or `--protocol s2b_k5`).
+- Runs needed: every (candidate, setting, seed) without a complete 0007c run: S2 in k5 (all 5 seeds; the k5
+  FedPRISM arm was held back), S2b in main / budget_3_6_12 (if not yet run under the 0012 plan) and k5, S2c in all
+  three. Each run on its group's device model (k5: s0 RTX6000, s1 L40S, s2 RTX6000, s3 L40S, s4 RTX6000).
+- The winner becomes FedPRISM in every setting (cp10_fedprism.yaml), and the primary significance tests use it.
+  Caveat, stated in advance: S2b and S2c were proposed after seeing test results in budget_3_6_12 and k5; the choice
+  uses only validation, but it is not blind, and it is reported as such.

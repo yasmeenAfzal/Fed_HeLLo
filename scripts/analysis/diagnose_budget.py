@@ -4,6 +4,8 @@ model; for packed jobs, the same GPU at the same time).
 
 Usage:
   python scripts/analysis/diagnose_budget.py log/ --setting budget_3_6_12 --seeds 3 4 [--reference-setting main]
+  python scripts/analysis/diagnose_budget.py log/ --setting k5 --seeds 1 --arm fedprism_nokalman --weights
+      (CP-10d 0013: any arm; "others" = every other arm of the same group; --weights adds D6)
 
 Reads eval.jsonl, rounds.jsonl and layers.jsonl only. Nothing here is a result or a choice; it prints what the logs
 contain for the pre-registered diagnosis questions D1-D5 (docs/PRISM.md):
@@ -15,6 +17,13 @@ contain for the pre-registered diagnosis questions D1-D5 (docs/PRISM.md):
   D4 instability         train loss, val accuracy, distinct predicted classes, logit norm, ||applied|| / ||A||
                          around the round where S2 falls behind
   D5 group effect        whether the other arms of the same group also drop in the same rounds
+  D6 blend weights       (--weights) per layer-round: contributors C, lambda* (and its relative guard), Kish ESS of
+                         the final / Hajek / Eq. 3 weights and the largest final weight, sigma fallback, zero-delta
+                         contributors, ||A|| / the layer's median ||A||; before / in / after the window, the worst
+                         layers in the window, and the same numbers for the reference seeds of the same arm.
+                         Runs from CP-10d 0013 log the weights; for earlier PRISM-allocation runs they are
+                         recomputed from the logs (pi_ij = water_fill(previous round's s_j, c_i, eps), contributors,
+                         uniform or sample weights, logged lambda), and each line says which source was used.
 """
 import argparse
 import sys
@@ -24,6 +33,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cp10_runs import FEDPRISM, jl, load_runs  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 OTHERS = ['fedprism_nokalman', 'fedhello', 'fedprism_kalman_v1']
 GAP = 0.05        # "falls behind": S2 val more than 5 points below the best other arm of the group ...
@@ -95,22 +105,157 @@ def flapping(rows):
     return switches / n_layers, mean(after), mean(other)
 
 
-def describe_group(R, setting, seed, ref_rows=None, out=print):
-    s2 = R.get((setting, FEDPRISM, seed))
+def kish(w):
+    w = np.asarray(w, dtype=np.float64)
+    q = float(np.sum(w * w))
+    return float(np.sum(w)) ** 2 / q if q > 0 else None
+
+
+def weight_rows(run, rows=None):
+    """D6: per layer-round blend-weight statistics. Logged fields (CP-10d 0013 on) are used as they are; for earlier
+    PRISM-allocation runs they are recomputed from the logs. Returns (rows with 'ess_f', 'ess_h', 'ess_3', 'w_max',
+    'A_rel' filled where possible, source)."""
+    rows = rows if rows is not None else jl(Path(run['path']) / 'layers.jsonl')
+    man = run['man']
+    p = man.get('prism', {}) or {}
+    src = 'logged'
+    if not any(r.get('ess_f') is not None for r in rows):
+        src = 'not available'
+        if p.get('prism_alloc', 'prism') == 'prism' and man.get('c_i') is not None:
+            from utils.prism import water_fill
+            src = 'recomputed'
+            sel = {x['round']: x['selected'] for x in run['rounds']}
+            s_by = {}
+            for r in rows:
+                s_by.setdefault(r['round'], {})[r['layer']] = r['s_j']
+            eps, c_i, n_i = float(p.get('prism_eps', 0.05)), man['c_i'], man.get('n_i')
+            uniform = p.get('weighting', 'uniform') == 'uniform'
+            cache = {}
+            for r in rows:
+                t, j, idx = r['round'], r['layer'], r.get('contributors') or []
+                if not idx or t not in sel:
+                    continue
+                if t == 0:
+                    s_prev = None
+                elif (t - 1) in s_by:
+                    s_prev = tuple(s_by[t - 1][k] for k in sorted(s_by[t - 1]))
+                else:
+                    continue
+                clients = [sel[t][i] for i in idx]
+                pis = []
+                for i in clients:
+                    key = (s_prev, c_i[i])
+                    if key not in cache:
+                        s = np.ones(len(s_by[t])) if s_prev is None else np.asarray(s_prev)
+                        cache[key] = water_fill(s, float(c_i[i]), eps)
+                    pis.append(cache[key][j])
+                om = np.ones(len(clients)) if uniform else np.asarray([n_i[i] for i in clients], dtype=np.float64)
+                w3 = om / om.sum()
+                wh = (om / np.asarray(pis)) / np.sum(om / np.asarray(pis))
+                lam = r.get('lambda')
+                lam = 0.0 if lam is None or lam != lam else lam
+                wf = (1 - lam) * w3 + lam * wh
+                r.update(ess_f=kish(wf), ess_h=kish(wh), ess_3=kish(w3), w_max=float(np.max(wf)))
+    med = {}
+    for r in rows:
+        if r.get('A_norm'):
+            med.setdefault(r['layer'], []).append(r['A_norm'])
+    med = {j: float(np.median(v)) for j, v in med.items()}
+    for r in rows:
+        if r.get('A_norm') and med.get(r['layer']):
+            r['A_rel'] = r['A_norm'] / med[r['layer']]
+    return rows, src
+
+
+def weight_stats(rows, lo, hi):
+    w = [r for r in rows if lo <= r['round'] < hi and r.get('C', 0) >= 1]
+    lam = [r.get('lambda') for r in w if r.get('lambda') is not None and r.get('lambda') == r.get('lambda')]
+    ess = [r['ess_f'] for r in w if r.get('ess_f') is not None]
+    arel = [r['A_rel'] for r in w if r.get('A_rel') is not None]
+    big = sorted(arel)[int(0.9 * len(arel))] if len(arel) >= 10 else None
+    ess_big = [r['ess_f'] for r in w if r.get('ess_f') is not None and big is not None and r.get('A_rel', 0) >= big]
+    ess_rest = [r['ess_f'] for r in w if r.get('ess_f') is not None and big is not None and r.get('A_rel', 0) < big]
+    return {'n': len(w), 'C': mean([r['C'] for r in w]), 'C_le2': mean([r['C'] <= 2 for r in w]),
+            'lam': mean(lam), 'lam0': mean([x == 0 for x in lam]) if lam else None,
+            'lam1': mean([x == 1 for x in lam]) if lam else None,
+            'lam_guard': mean([bool(r['lam_guard']) for r in w if r.get('lam_guard') is not None]),
+            'ess_f': mean(ess), 'ess_lt2': mean([x < 2 for x in ess]) if ess else None,
+            'lowess_c2': mean([r['C'] >= 2 for r in w if r.get('ess_f') is not None and r['ess_f'] < 2]),
+            'ess_h': mean([r.get('ess_h') for r in w]), 'w_max': mean([r.get('w_max') for r in w]),
+            'w_max_max': max([r['w_max'] for r in w if r.get('w_max') is not None], default=None),
+            'A_rel_max': max(arel) if arel else None,
+            'ess_top10_A': float(np.median(ess_big)) if ess_big else None,
+            'ess_rest': float(np.median(ess_rest)) if ess_rest else None,
+            'sig_fb': mean([bool(r.get('sigma_fallback')) for r in w if r['C'] >= 2]),
+            'zero_delta': mean([r.get('zero_delta_contributors', 0) > 0 for r in w])}
+
+
+W_HDR = (f'  {"":12s} {"n":>5s} {"C":>5s} {"C<=2":>5s} {"lam":>5s} {"lam=0":>5s} {"lam=1":>5s} {"guard":>5s} '
+         f'{"ESS":>5s} {"ESS<2":>5s} {"ESSh":>5s} {"wmax":>5s} {"wmax*":>5s} {"A/med*":>6s} {"ESS|topA":>8s} '
+         f'{"ESS|rest":>8s} {"sigfb":>5s} {"0-dlt":>5s} {"C>=2|ESS<2":>10s}')
+
+
+def w_line(name, st):
+    g = lambda k, fm='.2f': f(st[k], fm)  # noqa: E731
+    return (f'  {name:12s} {st["n"]:5d} {g("C", ".1f"):>5s} {g("C_le2"):>5s} {g("lam"):>5s} {g("lam0"):>5s} '
+            f'{g("lam1"):>5s} {g("lam_guard"):>5s} {g("ess_f"):>5s} {g("ess_lt2"):>5s} {g("ess_h"):>5s} '
+            f'{g("w_max"):>5s} {g("w_max_max"):>5s} {g("A_rel_max", ".1f"):>6s} {g("ess_top10_A"):>8s} '
+            f'{g("ess_rest"):>8s} {g("sig_fb"):>5s} {g("zero_delta"):>5s} {g("lowess_c2"):>10s}')
+
+
+def describe_weights(R, setting, seed, arm, t0, lo, hi, ref_seeds, out=print):
+    run = R[(setting, arm, seed)]
+    rows, src = weight_rows(run)
+    n = len(run['rounds'])
+    out(f'  -- D6 blend weights of {arm} (weights: {src}); columns: layer-rounds, mean C, frac C<=2, mean lambda*, '
+        'frac lambda=0 / =1, frac lambda guard, mean Kish ESS of the final weights, frac ESS<2, mean ESS of the Hajek '
+        'weights, mean / max largest weight, max ||A||/layer median, median ESS on the top-10% ||A|| layer-rounds vs '
+        'the rest, frac sigma fallback (C>=2), frac with a zero-delta contributor, frac C>=2 among ESS<2 layer-rounds')
+    out(W_HDR)
+    for name, (a, b) in (('before', (0, lo)), ('window', (lo, hi)), ('after', (hi, n)), ('first 20', (0, 20))):
+        if b > a:
+            out(w_line(name, weight_stats(rows, a, b)))
+    for k in ref_seeds:
+        if k != seed and (setting, arm, k) in R:
+            rr, s2 = weight_rows(R[(setting, arm, k)])
+            out(w_line(f'ref s{k} w', weight_stats(rr, lo, hi)) + f'   (same rounds, seed {k}, weights: {s2})')
+            out(w_line(f'ref s{k} 0-20', weight_stats(rr, 0, 20)))
+    rounds_t = {x['round']: x for x in run['rounds']}
+    zc = [rounds_t[t].get('layers_zero_contrib') for t in range(lo, hi) if t in rounds_t]
+    out(f'  layers with no contributor per round in the window: mean {f(mean(zc), ".2f")}, max {max([z for z in zc if z is not None], default=None)}')
+    out('  -- D6 per layer in the window: mean C, frac C<=2, mean lambda*, min ESS, max weight, max ||A||/median')
+    for j in sorted({r['layer'] for r in rows}):
+        w = [r for r in rows if r['layer'] == j and lo <= r['round'] < hi and r.get('C', 0) >= 1]
+        if not w:
+            out(f'  layer {j:2d}: no contributor in the window')
+            continue
+        out(f'  layer {j:2d}: C {f(mean([r["C"] for r in w]), ".1f")}  C<=2 {f(mean([r["C"] <= 2 for r in w]), ".2f")}  '
+            f'lambda {f(mean([r.get("lambda") for r in w]), ".2f")}  '
+            f'min ESS {f(min([r["ess_f"] for r in w if r.get("ess_f") is not None], default=None), ".2f")}  '
+            f'max w {f(max([r["w_max"] for r in w if r.get("w_max") is not None], default=None), ".2f")}  '
+            f'max A/med {f(max([r["A_rel"] for r in w if r.get("A_rel") is not None], default=None), ".1f")}')
+
+
+def describe_group(R, setting, seed, ref_rows=None, out=print, arm=None, weights=False, ref_seeds=()):
+    arm = arm or FEDPRISM
+    s2 = R.get((setting, arm, seed))
     if s2 is None:
-        out(f'!! no {FEDPRISM} run for {setting} seed {seed}')
+        out(f'!! no {arm} run for {setting} seed {seed}')
         return
-    others = {a: R[(setting, a, seed)] for a in OTHERS if (setting, a, seed) in R}
-    out(f'\n################ {setting} seed {seed}: {FEDPRISM} on {s2["model"]} (job {s2["job"]}, node {s2["node"]}); '
+    if arm == FEDPRISM:
+        others = {a: R[(setting, a, seed)] for a in OTHERS if (setting, a, seed) in R}
+    else:
+        others = {a: r for (s, a, k), r in sorted(R.items()) if s == setting and k == seed and a != arm}
+    out(f'\n################ {setting} seed {seed}: {arm} on {s2["model"]} (job {s2["job"]}, node {s2["node"]}); '
         f'others: ' + ', '.join(f'{a} ({r["model"]}, job {r["job"]})' for a, r in others.items()))
     if any(r['model'] != s2['model'] for r in others.values()):
         out('!! device models differ inside the group: the comparison below is not paired')
-    val = {a: series(r['ev'], 'val_acc') for a, r in [(FEDPRISM, s2)] + list(others.items())}
-    t0 = first_behind(val[FEDPRISM], [val[a] for a in others]) if others else None
+    val = {a: series(r['ev'], 'val_acc') for a, r in [(arm, s2)] + list(others.items())}
+    t0 = first_behind(val[arm], [val[a] for a in others]) if others else None
     out(f'  falls behind (val > {GAP:.2f} below the best other arm for >= {PERSIST} rounds) from round: '
         f'{t0 if t0 is not None else "never"}')
     out('  -- val accuracy every 10 rounds (and the last round)')
-    rounds = sorted(val[FEDPRISM])
+    rounds = sorted(val[arm])
     pick = [r for r in rounds if r % 10 == 0] + ([rounds[-1]] if rounds and rounds[-1] % 10 else [])
     out('  round  ' + ' '.join(f'{a[:16]:>16s}' for a in val))
     for r in pick:
@@ -118,7 +263,7 @@ def describe_group(R, setting, seed, ref_rows=None, out=print):
     # D4 / D5 around t0
     lo, hi = (max(0, t0 - 10), t0 + 10) if t0 is not None else (0, len(s2['rounds']))
     out(f'  -- D4/D5 window rounds {lo}-{hi - 1}: train loss, val, distinct predicted classes, logit norm')
-    for a, r in [(FEDPRISM, s2)] + list(others.items()):
+    for a, r in [(arm, s2)] + list(others.items()):
         tl = {x['round']: x.get('train_loss') for x in r['rounds']}
         ncls, ln = series(r['ev'], 'val_stats', 'n_classes_pred'), series(r['ev'], 'val_stats', 'logit_norm')
         w = range(lo, hi)
@@ -140,6 +285,10 @@ def describe_group(R, setting, seed, ref_rows=None, out=print):
         out(f'  {"reference":12s} {f(st["gate_open"]):>9s} {f(st["K"]):>6s} {f(st["ratio"]):>6s} '
             f'{f(st["ratio_max"]):>6s} {f(st["s1_closed"]):>10s} {f(st["s1_zero"]):>6s} {f(st["C_lt2"]):>6s} '
             f'{f(st["clip"]):>6s}   (reference setting, all rounds)')
+    if weights:
+        describe_weights(R, setting, seed, arm, t0, lo, hi, ref_seeds, out)
+    if not any(r.get('s2_gate') is not None for r in rows):
+        return
     sw, after, other = flapping(rows)
     out(f'  -- D1 gate switches per layer over the run: {sw:.1f}; app/A on the round after a switch {f(after)} vs '
         f'other rounds {f(other)}')
@@ -151,13 +300,17 @@ def main():
     ap.add_argument('--setting', default='budget_3_6_12')
     ap.add_argument('--seeds', type=int, nargs='+', default=[3, 4])
     ap.add_argument('--reference-setting', default='main')
+    ap.add_argument('--arm', default=FEDPRISM, help='arm to diagnose (default: FedPRISM)')
+    ap.add_argument('--weights', action='store_true', help='add D6 (blend weights, ESS, guards)')
+    ap.add_argument('--reference-seeds', type=int, nargs='*', default=[0, 1, 2, 3, 4],
+                    help='other seeds of the same arm and setting printed as reference in D6')
     a = ap.parse_args()
     R = load_runs(a.paths, verbose=False)
     ref = [jl(Path(r['path']) / 'layers.jsonl') for (s, arm, _), r in R.items()
-           if s == a.reference_setting and arm == FEDPRISM]
+           if s == a.reference_setting and arm == a.arm]
     ref_rows = [x for rr in ref for x in rr] if ref else None
     for k in a.seeds:
-        describe_group(R, a.setting, k, ref_rows)
+        describe_group(R, a.setting, k, ref_rows, arm=a.arm, weights=a.weights, ref_seeds=a.reference_seeds)
 
 
 if __name__ == '__main__':

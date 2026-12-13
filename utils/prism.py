@@ -230,6 +230,14 @@ def bias_observation(D: torch.Tensor, w3: np.ndarray, wh: np.ndarray, sigma2: fl
     return max(float(diff @ diff) - sigma2 * float(((wh - w3) ** 2).sum()), 0.0)
 
 
+def kish_ess(w) -> float:
+    """Kish effective sample size (sum w)^2 / sum w^2 of a weight vector: Var(sum w_i x_i) = sigma^2 sum w_i^2 for
+    i.i.d. x_i, so a normalised weighting has the variance of an equal-weight mean of ess values (CP-10d 0013)."""
+    w = np.asarray(w, dtype=np.float64)
+    q = float(np.sum(w * w))
+    return float(np.sum(w)) ** 2 / q if q > 0 else 0.0
+
+
 def lambda_star(b: float, s2: float, w3: np.ndarray, wh: np.ndarray) -> float:
     """MSE-optimal blend weight on [0, 1] with the relative guard (§1.4, revision 8)."""
     num = b + s2 * (np.sum(w3 * w3) - np.sum(w3 * wh))
@@ -310,16 +318,19 @@ class PrismLayerState:
 
     def __init__(self, beta_agg: float = 0.9, kmin: float = 0.2, trust: float = 2.0, rho: float = 0.05,
                  sigma_mode: str = 'per_tier', kalman: bool = True, coast: bool = False, stage2: Optional[str] = None,
-                 s2_window: int = 20, s2_min_n: int = 5, s2_alpha: float = 0.05):
+                 s2_window: int = 20, s2_min_n: int = 5, s2_alpha: float = 0.05, ess_guard: bool = False):
         if sigma_mode not in ('per_tier', 'pooled'):
             raise ValueError(sigma_mode)
         if stage2 not in (None, 's1', 's2', 's2b'):
             raise ValueError(f'stage2 must be None, s1, s2 or s2b, got {stage2}')
         if stage2 == 's1' and kalman:
             raise ValueError('stage2 s1 replaces the Kalman stage: use it with kalman off')
+        if ess_guard and stage2 != 's2b':
+            raise ValueError('ess_guard (S2c) is defined on top of stage2 s2b')
         if stage2 in ('s2', 's2b') and not kalman:
             raise ValueError(f'stage2 {stage2} gates the Kalman stage: use it with kalman on')
         self.stage2, self.s2_window, self.s2_min_n, self.s2_alpha = stage2, s2_window, s2_min_n, s2_alpha
+        self.ess_guard = bool(ess_guard)          # CP-10d 0013 (S2c): adaptive blend uses Eq. 3 when ESS(wh) < 2
         self.cos_hist: List[float] = []          # S2: cos(z_t, z_t-1) of this layer, most recent last
         self.prev_z: Optional[torch.Tensor] = None
         self.beta_agg, self.kmin, self.trust, self.rho = beta_agg, kmin, trust, rho
@@ -401,9 +412,16 @@ class PrismLayerState:
         else:
             s2l, _ = self._sigma2_for_lambda()
             lam = 0.0 if s2l is None else lambda_star(self.b, s2l, w3, wh)   # before first stats: Eq. 3
+            if s2l is not None:   # diagnostics only: the relative guard of lambda_star returned 0
+                den = self.b + s2l * np.sum((wh - w3) ** 2)
+                out['lam_guard'] = bool(den <= 1e-12 * (self.b + s2l * np.sum(w3 * w3 + wh * wh)))
+            if self.ess_guard and C >= 2 and kish_ess(wh) < 2.0:
+                lam = 0.0                           # S2c: fewer than 2 effective Hajek contributors -> Eq. 3
+                out['ess_guard'] = True
             wf = (1.0 - lam) * w3 + lam * wh
         A = torch.from_numpy(wf) @ D
-        out.update(lam=lam, wf_sq=float(np.sum(wf * wf)), A_norm=float(A.norm()))
+        out.update(lam=lam, wf_sq=float(np.sum(wf * wf)), A_norm=float(A.norm()),
+                   w_max=float(np.max(np.abs(wf))), ess_f=kish_ess(wf), ess_h=kish_ess(wh), ess_3=kish_ess(w3))
         self.diag_A = A
         if self.stage2 is not None:
             shrink, v_round = s1_factor(D, wf, A)

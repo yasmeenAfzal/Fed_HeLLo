@@ -1,0 +1,3 @@
+_base_ : ['../repro_audit/cp10_paper_c_private.yaml']
+# 1-round smoke run of repro_audit rung paper_c_private (CP-10d 0013): same code path and flags, round 1. Not a result.
+round: 1

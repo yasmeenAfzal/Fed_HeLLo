@@ -122,6 +122,38 @@ def test_s2b_closed_applies_plain_estimate_and_open_equals_s2():
         PrismLayerState(kalman=False, stage2='s2b')
 
 
+def test_s2c_ess_guard_uses_eq3_below_two_effective_contributors():
+    """CP-10d 0013: with prism_ess_guard (S2c), a layer-round whose Hajek weights have Kish ESS < 2 is averaged
+    with Eq. 3 (lambda = 0); with ESS >= 2 it is the S2b blend unchanged."""
+    from utils.prism import kish_ess
+    assert kish_ess([0.5, 0.5]) == pytest.approx(2.0) and kish_ess([1.0]) == pytest.approx(1.0)
+    assert kish_ess([0.9, 0.1]) == pytest.approx(1 / 0.82)
+    rng = np.random.default_rng(5)
+    b = PrismLayerState(kalman=True, stage2='s2b')
+    c = PrismLayerState(kalman=True, stage2='s2b', ess_guard=True)
+    seen = {True: 0, False: 0}
+    for t in range(10):
+        D, w, _, tiers = _round(rng, C=2, noise=1.0)
+        pi = np.array([0.9, 0.1]) if t % 2 else np.array([0.5, 0.5])   # ESS(wh) 1.22 or 2.0
+        tiers = np.array([0, 1])
+        ub = b.step(D, w, pi, tiers, mode='adaptive', round_=t)
+        uc = c.step(D, w, pi, tiers, mode='adaptive', round_=t)
+        g = bool(c.last.get('ess_guard'))
+        seen[g] += 1
+        assert g == (c.last['ess_h'] < 2.0)
+        assert c.last['ess_f'] == pytest.approx(kish_ess(np.full(2, 0.5)) if g else c.last['ess_f'])
+        if g:
+            assert c.last['lam'] == 0.0
+        else:
+            assert c.last['lam'] == pytest.approx(b.last['lam'])
+        assert set(('w_max', 'ess_h', 'ess_3')) <= set(c.last)
+        if t == 0:
+            assert torch.equal(ub, uc)          # stats not yet available: both Eq. 3
+    assert seen[True] and seen[False]
+    with pytest.raises(ValueError):
+        PrismLayerState(kalman=True, stage2='s2', ess_guard=True)
+
+
 def test_s2_gate_stays_closed_on_uncorrelated_rounds():
     rng = np.random.default_rng(4)
     s2 = PrismLayerState(kalman=True, stage2='s2')
@@ -143,6 +175,7 @@ def run(tmp, cfg):
     logdir = Path(str(out) + '_run') / 'log' / 'prism'
     logs = {n: [json.loads(x) for x in (logdir / n).read_text().splitlines()]
             for n in ('rounds.jsonl', 'layers.jsonl')}
+    logs['man'] = json.loads((logdir / 'run_manifest.json').read_text())
     return json.loads(Path(str(out) + '.json').read_text()), logs
 
 
@@ -150,7 +183,7 @@ def run(tmp, cfg):
 def eng(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('cp10d_s')
     return {n: run(tmp, n) for n in ['tiny_arm_fedprism_nokalman', 'tiny_arm_fedprism_s1', 'tiny_arm_fedprism_s2',
-                                     'tiny_arm_fedprism_s2b']}
+                                     'tiny_arm_fedprism_s2b', 'tiny_arm_fedprism_s2c']}
 
 
 def test_engine_s1_logs_and_differs_from_nokalman(eng):
@@ -177,3 +210,35 @@ def test_engine_s2b_closed_gate_equals_nokalman(eng):
     assert all(r['stage2'] == 's2b' for r in b[1]['rounds.jsonl'])
     for t in nk[0]['rounds']:
         assert nk[0]['rounds'][t]['global_sha'] == b[0]['rounds'][t]['global_sha'], t
+
+
+def test_engine_weight_logging_matches_offline_recomputation(eng):
+    """CP-10d 0013: the logged blend-weight fields equal what diagnose_budget.py recomputes for older runs
+    (pi from the previous round's s_j, contributors, uniform weights, logged lambda)."""
+    sys.path.insert(0, str(REPO / 'scripts' / 'analysis'))
+    from diagnose_budget import weight_rows
+    for name in ('tiny_arm_fedprism_nokalman', 'tiny_arm_fedprism_s2c'):
+        cap, logs = eng[name]
+        rows = logs['layers.jsonl']
+        assert any(r.get('ess_f') is not None for r in rows)
+        man = logs['man']
+        stripped = [{k: v for k, v in r.items() if k not in ('ess_f', 'ess_h', 'ess_3', 'w_max')} for r in rows]
+        rec, src = weight_rows({'man': man, 'rounds': logs['rounds.jsonl']}, stripped)
+        assert src == 'recomputed'
+        n = 0
+        for a, b in zip(rows, rec):
+            if a.get('C', 0) >= 1 and b.get('ess_f') is not None:
+                n += 1
+                for k in ('ess_f', 'ess_h', 'ess_3', 'w_max'):
+                    assert b[k] == pytest.approx(a[k], rel=1e-6), (name, a['round'], a['layer'], k)
+        assert n > 0
+
+
+def test_engine_s2c_flags(eng):
+    _, logs = eng['tiny_arm_fedprism_s2c']
+    assert all(r['stage2'] == 's2b' for r in logs['rounds.jsonl'])
+    rows = [r for r in logs['layers.jsonl'] if r.get('C', 0) >= 2]
+    assert rows and all(r['ess_h'] is not None for r in rows)
+    # the guard can only fire once lambda* is computed (after the first statistics), and then exactly when ESS_h < 2
+    assert all(r['ess_h'] < 2.0 for r in rows if r['ess_guard'])
+    assert all(r['lambda'] == 0.0 for r in rows if r['ess_guard'])

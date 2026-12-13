@@ -63,3 +63,31 @@ def test_repro_audit_reads_prism_and_original_logs(tmp_path):
     assert by['paper_a_original']['best'] == 0.80 and abs(by['paper_a_original']['last10'] - 0.75) < 1e-9
     assert by['paper_e_holdout']['best'] == 0.70 and abs(by['paper_e_holdout']['last10'] - 0.65) < 1e-9
     assert by['paper_a_original']['engine'] == 'original'
+
+
+def test_diagnose_any_arm_with_weights(tmp_path):
+    """CP-10d 0013: --arm fedprism_nokalman --weights on logged weight fields (others = every other arm)."""
+    from diagnose_budget import describe_group
+    n = 30
+    good = [0.1 + 0.01 * t for t in range(n)]
+    bad = [v if t < 10 else 0.02 for t, v in enumerate(good)]
+    def lay(t, j, ess):
+        return {'round': t, 'layer': j, 'C': 2 if j == 0 else 4, 'lambda': 1.0 if j == 0 else 0.3, 'A_norm': 1.0 + 9 * (j == 0 and t == 8),
+                'applied_norm': 1.0, 'ess_f': ess, 'ess_h': ess, 'ess_3': 2.0 if j == 0 else 4.0,
+                'w_max': 0.9 if j == 0 else 0.3, 'lam_guard': False, 'sigma_fallback': False}
+    _run(tmp_path, 'k5', 'fedprism_nokalman', 1, bad, [lay(t, j, 1.2 if j == 0 else 3.5) for t in range(n) for j in range(2)])
+    _run(tmp_path, 'k5', 'fedprism_nokalman', 0, good, [lay(t, j, 1.9 if j == 0 else 3.9) for t in range(n) for j in range(2)])
+    _run(tmp_path, 'k5', 'fedhello', 1, good)
+    _run(tmp_path, 'k5', 'fedprism_s2', 1, good)
+    R = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    describe_group(R, 'k5', 1, out=msgs.append, arm='fedprism_nokalman', weights=True, ref_seeds=[0, 1])
+    txt = '\n'.join(msgs)
+    assert 'others: fedhello' in txt and 'fedprism_s2' in txt
+    assert 'from round: 10' in txt
+    assert 'weights: logged' in txt
+    d6 = msgs[next(i for i, m in enumerate(msgs) if 'D6 blend weights' in m):]
+    win = next(m for m in d6 if m.strip().startswith('window'))
+    assert ' 0.50 ' in win                                  # C <= 2 and ESS < 2 in one of the two layers
+    assert any(m.strip().startswith('ref s0 w') for m in msgs)
+    assert any('layer  0:' in m and 'max A/med 10.0' in m for m in msgs)

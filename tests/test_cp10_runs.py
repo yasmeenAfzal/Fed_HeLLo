@@ -192,7 +192,7 @@ def test_s2_stats_script(tmp_path):
 def test_selection_protocol_s2b_tie_goes_to_s2b(tmp_path):
     from select_cp10 import PROTOCOLS, SETTINGS, select
     from cp10_runs import canonical_arm
-    cands, seeds = PROTOCOLS['s2b']
+    cands, seeds, _ = PROTOCOLS['s2b']
     assert cands == ['fedprism_s2', 'fedprism_s2b'] and seeds == [0, 1, 2, 3, 4]
     assert canonical_arm('fedprism', {'prism': {'prism_kalman': True, 'prism_stage2': 's2b'}}) == 'fedprism_s2b'
     for s in SETTINGS:
@@ -208,7 +208,7 @@ def test_selection_protocol_s2b_tie_goes_to_s2b(tmp_path):
 
 def test_selection_s2b_collapse_excludes_it(tmp_path):
     from select_cp10 import PROTOCOLS, SETTINGS, select
-    cands, _ = PROTOCOLS['s2b']
+    cands, _, _ = PROTOCOLS['s2b']
     for s in SETTINGS:
         _sel_run(tmp_path, s, 'fedprism_s2', 0, [0.40] * 12)
         _sel_run(tmp_path, s, 'fedprism_s2b', 0, [0.50] * 12, collapse_at=4 if s == SETTINGS[-1] else None)
@@ -228,3 +228,22 @@ def test_compare_reports_best_over_rounds(tmp_path):
     assert '0.5900' in line          # best test = 0.60 - 0.01 (helper writes test = val - 0.01); last-10 = 0.44
     best_diff = out.split('BEST test accuracy')[1].splitlines()[1]
     assert 'fedprism_s2b' in best_diff and '-0.1000' in best_diff
+
+
+def test_selection_protocol_s2c_three_settings(tmp_path):
+    from select_cp10 import PROTOCOLS, select
+    from cp10_runs import canonical_arm
+    cands, seeds, settings = PROTOCOLS['s2c']
+    assert cands == ['fedprism_s2', 'fedprism_s2b', 'fedprism_s2c'] and settings == ['main', 'budget_3_6_12', 'k5']
+    assert canonical_arm('fedprism', {'prism': {'prism_kalman': True, 'prism_stage2': 's2b',
+                                                'prism_ess_guard': True}}) == 'fedprism_s2c'
+    score = {'fedprism_s2': 0.500, 'fedprism_s2b': 0.5004, 'fedprism_s2c': 0.5008}
+    for s in settings:
+        for k in seeds:
+            for a in cands:
+                _sel_run(tmp_path, s, a, k, [score[a]] * 12)
+    runs = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    # all three within 0.001 of the best: tie order S2b, S2c, S2
+    assert select(runs, seeds, 12, out=msgs.append, candidates=cands, settings=settings) == 'fedprism_s2b'
+    assert select(runs, seeds, 12, out=msgs.append, candidates=cands, settings=settings + ['r500']) is None

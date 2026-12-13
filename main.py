@@ -85,10 +85,14 @@ if __name__ == '__main__':
                 best_result, metric_keys = ffm_fedavg_depthffm(args)     
             elif args.model_heterogeneity == 'depthffm_fim':
                 best_result, metric_keys = ffm_fedavg_depthffm_fim(args)     
+            else:  # added CP-10d 0013: fail loudly instead of NameError on metric_keys (no valid config affected)
+                raise ValueError(f'unknown model_heterogeneity {args.model_heterogeneity!r} for method ffm_fedavg')
         elif args.method == "fedprism":  # FedPRISM (CP-8): new method, registered additively
             from algorithms.engine.ffm_prism import ffm_prism
             args.prism_seed, args.prism_repeat = args.seed + r, r   # private generators follow the repeat seed
             best_result, metric_keys = ffm_prism(args)
+        else:  # added CP-10d 0013: fail loudly instead of NameError on metric_keys (no valid config affected)
+            raise ValueError(f'unknown method {args.method!r}: expected ffm_fedavg or fedprism')
         score_box = [[] for _ in range(len(metric_keys))]
         for index, (key, value) in enumerate(metric_keys.items()):
             if value == 1:

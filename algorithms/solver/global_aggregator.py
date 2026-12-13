@@ -215,7 +215,7 @@ class PrismServerState(object):
 
     def __init__(self, global_model, mode='adaptive', kalman=True, weighting='uniform', beta=0.9,
                  beta_agg=0.9, kmin=0.2, trust=2.0, rho=0.05, sigma_mode='per_tier', coast=False,
-                 contributor_rule='uploaded', stage2=None):
+                 contributor_rule='uploaded', stage2=None, ess_guard=False):
         if mode not in _PRISM_MODES:
             raise ValueError(f'prism mode must be one of {_PRISM_MODES}')
         if contributor_rule not in ('uploaded', 'nonzero'):
@@ -229,7 +229,8 @@ class PrismServerState(object):
             raise ValueError(f'LoRA layers must be 0..l-1, found {self.layers}')
         self.mode, self.kalman, self.weighting, self.stage2 = mode, kalman, weighting, stage2
         self.states = {j: _PrismLayerState(beta_agg=beta_agg, kmin=kmin, trust=trust, rho=rho,
-                                           sigma_mode=sigma_mode, kalman=kalman, coast=coast, stage2=stage2)
+                                           sigma_mode=sigma_mode, kalman=kalman, coast=coast, stage2=stage2,
+                                           ess_guard=ess_guard)
                        for j in self.layers}
         self.scores = _ScoreEMA(len(self.layers), beta=beta)
         self.prev_A = {}   # diagnostics only (CP-10c e): last measured A per layer, split by factor

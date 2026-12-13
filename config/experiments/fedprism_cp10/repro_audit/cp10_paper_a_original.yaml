@@ -1,3 +1,7 @@
 _base_ : ['./setting.yaml']
-# Rung A: the original Fed-HeLLo engine, unchanged (its reported score is the best test accuracy over rounds).
-method: ffm_fedavg_depthffm_fim
+# Rung A: the original Fed-HeLLo code path, unchanged: main.py dispatches method ffm_fedavg + model_heterogeneity
+# depthffm_fim to ffm_fedavg_depthffm_fim (test every round; reported score = best test accuracy over rounds).
+# Both keys are the paper config's own values, restated here only for clarity. (0011 wrongly set
+# method: ffm_fedavg_depthffm_fim, which main.py does not dispatch: NameError metric_keys, job 6825536.)
+method: ffm_fedavg
+model_heterogeneity: depthffm_fim
