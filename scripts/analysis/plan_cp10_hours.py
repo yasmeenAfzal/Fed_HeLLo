@@ -71,7 +71,7 @@ def fmt(h):
     return f'{h // 24}-{h % 24:02d}:00:00' if h >= 24 else f'{h:02d}:00:00'
 
 
-def plan(runs, groups, arms, pack, models, conf, only_missing=False, out=print):
+def plan(runs, groups, arms, pack, models, conf, only_missing=False, out=print, base_suffix=None):
     meas = measure(runs)
     out('== measured per-round times (s), by device model and packed processes')
     for (g, n), (r0, rm, k) in sorted(meas.items()):
@@ -100,8 +100,15 @@ def plan(runs, groups, arms, pack, models, conf, only_missing=False, out=print):
             out(f'  !! ({s}, seed {k}) already has paired runs on several models: {sorted(existing[(s, k)])}; '
                 f'resolve first (re-run the minority arms on the majority model)')
             continue
+        base = s[:-len(base_suffix)] if base_suffix and s.endswith(base_suffix) else None
         if existing[(s, k)]:
             g, why = next(iter(existing[(s, k)])), 'existing paired runs'
+        elif base is not None and len(existing[(base, k)]) == 1:
+            g, why = next(iter(existing[(base, k)])), f'model of ({base}, seed {k}), paired across regimes'
+        elif base is not None:
+            out(f'  !! ({s}, seed {k}): base group ({base}, seed {k}) has models {sorted(existing[(base, k)])}; '
+                'need exactly one to pair the regimes; skipped')
+            continue
         else:
             g, why = models[turn % len(models)], 'alternating'
             turn += 1
@@ -142,6 +149,9 @@ def main():
     ap.add_argument('--only-missing', action='store_true')
     ap.add_argument('--rerun-baselines', action='store_true')
     ap.add_argument('--chosen', default=None, help='arm chosen by select_cp10.py (added with --rerun-baselines)')
+    ap.add_argument('--model-of-base', default=None, metavar='SUFFIX',
+                    help='for settings <base><SUFFIX> without runs, use the device model of (<base>, seed) '
+                         '(e.g. _headagg: pairs the head regimes on the same model)')
     a = ap.parse_args()
     if a.rerun_baselines:
         arms = BASELINES + ([a.chosen] if a.chosen else [])
@@ -152,7 +162,7 @@ def main():
         ap.error('give --arms or --rerun-baselines')
     runs = load_runs(a.measured, verbose=False) if a.measured else {}
     groups = [(g.split(':')[0], int(k)) for g in a.groups for k in g.split(':')[1].split(',')]
-    plan(runs, groups, arms, a.pack, a.models.split(':'), read_conf(), a.only_missing)
+    plan(runs, groups, arms, a.pack, a.models.split(':'), read_conf(), a.only_missing, base_suffix=a.model_of_base)
 
 
 if __name__ == '__main__':

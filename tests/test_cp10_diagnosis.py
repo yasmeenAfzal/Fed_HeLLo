@@ -1,5 +1,7 @@
 """CP-10d 0011: weak-spot diagnosis and reproduction-audit scripts on synthetic logs."""
 import json
+
+import numpy as np
 import sys
 from pathlib import Path
 
@@ -137,3 +139,22 @@ def test_weight_rows_recomputes_eq3_without_pi():
     out, src = weight_rows(run, rows)
     assert src == 'recomputed (eq3)'
     assert out[0]['w_max'] == 0.5 and abs(out[0]['ess_f'] - 2.0) < 1e-12 and out[1]['w_max'] == 1.0
+
+
+def test_compare_regimes_pairs_and_families(tmp_path):
+    """CP-10d 0015: head-regime comparison pairs <s> with <s>_headagg by seed; R3 is its own Holm family."""
+    from compare_regimes import report
+    import significance as sig
+    for k in range(5):
+        _run(tmp_path, 'main', 'fedhello', k, [0.50] * 12)
+        _run(tmp_path, 'main_headagg', 'fedhello', k, [0.50 + 0.02 + 0.001 * k] * 12)
+        _run(tmp_path, 'main', 'fedprism_s2', k, [0.55] * 12)
+        _run(tmp_path, 'main_headagg', 'fedprism_s2', k, [0.54 + 0.03 + 0.002 * k] * 12)
+    by = sig.by_setting_of(load_runs([tmp_path / 'log'], verbose=False))
+    msgs = []
+    res = report(by, ['main'], out=msgs.append)
+    d = res[('fedhello', 'main')]['d']
+    assert len(d) == 5 and abs(np.mean(d) - 0.022) < 1e-9
+    assert res[('fedhello', 'main', 'collapse')] == [(0, 5), (0, 5)]
+    r3 = res['R3']['main_headagg']
+    assert r3['n'] == 5 and abs(r3['mean'] - (0.07 + 0.001 * 2 - 0.02)) < 1e-9 and r3['verdict'] == 'SIGNIFICANT'

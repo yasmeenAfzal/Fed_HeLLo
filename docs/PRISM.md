@@ -703,3 +703,36 @@ The output is pasted here as reported, marked exploratory.
 --arms fedprism:fedprism_s2b --only-missing --pack --measured log/` lists the missing runs and prints one
 `submit_cp10.sh` line per group, on the group's existing device model (max 2 arms per job). `fedprism` is the S2
 config (counted as fedprism_s2), so in main and budget_3_6_12 only S2b is missing, and in k5 both S2 and S2b.
+
+## Head regime: aggregate_head = true for all arms (plan, pre-registered 2026-12-14, patch 0015; nothing run)
+**Trigger.** These runs are made only if Yasmeen judges, from the exploratory E3 output (head_change_norm, logit
+norm and entropy of collapsed vs non-collapsed runs), that the frozen random head (bug 4.8) is implicated in the
+early collapses. That judgment is written here, with the E3 lines it rests on, before any run below is submitted.
+If E3 does not implicate the head, the plan is not run and that is recorded too.
+
+**Regime.** aggregate_head true (0008 section 4): every arm uploads its head delta and the server applies a
+sample-weighted FedAvg of the head deltas after the LoRA aggregation (server_step / FedAvgM act on LoRA only). The
+same rule for every arm; nothing else changes. Settings `main_headagg`, `budget_3_6_12_headagg`, `k5_headagg`; each
+arm file is the frozen-regime arm file plus `aggregate_head: true` (checked: that is the only difference).
+
+**Arms.** fedhello, fedhello_fedavgm_m05, fedhello_fedavgm_m09, fedprism (= the variant chosen by the S2 vs S2b
+selection; cp10_fedprism.yaml is updated to it before these runs), fedprism_nokalman. (fedprism_s2b has a config in
+case it is needed as a secondary arm; it is not in the plan.) Seeds 0-4. 3 settings x 5 seeds x 5 arms = 75 runs.
+
+**Pairing.** Each (setting_headagg, seed) group runs on the device model of the frozen-regime group (setting, seed),
+so every regime difference is paired by seed and device model. Max 2 arms per job (3 jobs per group).
+`python scripts/analysis/plan_cp10_hours.py --groups main_headagg:0,1,2,3,4 budget_3_6_12_headagg:0,1,2,3,4
+k5_headagg:0,1,2,3,4 --arms fedhello:fedhello_fedavgm_m05:fedhello_fedavgm_m09:fedprism:fedprism_nokalman
+--only-missing --pack --measured log/ --model-of-base _headagg` prints one submit line per job with the base
+group's model and measured TIME.
+
+**Questions and rules** (`python scripts/analysis/compare_regimes.py log/`):
+- R1 (per arm and setting): headagg - frozen, test accuracy last-10 mean, paired by seed: mean, bootstrap 95% CI,
+  two-sided paired t, Holm across the 3 settings within the arm. Direction not assumed; no margin. Described as
+  "regime effect" only where the Holm-adjusted p < 0.05 and the CI excludes 0.
+- R2 (per arm and regime): early-collapse count (min distinct predicted classes <= 3 in rounds 1-20). The head
+  hypothesis predicts fewer collapses under headagg for the arms that collapsed; reported as counts, no test (n = 5).
+- R3 (inside headagg): the primary bar (FedPRISM vs Fed-HeLLo: margin >= 1 point, one-sided paired t, Holm across
+  the 3 headagg settings, bootstrap CI > 0) as its own family. It does not replace the frozen-regime primary claim;
+  both are reported, and the regimes are never pooled.
+- Validation only for any choice; no choice is planned from these runs. Test is reported.

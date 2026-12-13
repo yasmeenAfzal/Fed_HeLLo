@@ -1,0 +1,3 @@
+_base_ : ['../k5/cp10_fedhello_fedavgm_m09.yaml']
+# Arm fedhello_fedavgm_m09 of k5, with the head aggregated (head-regime comparison, CP-10d 0015; see ./setting.yaml).
+aggregate_head: true

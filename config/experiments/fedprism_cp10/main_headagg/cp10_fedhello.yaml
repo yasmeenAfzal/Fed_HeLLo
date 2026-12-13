@@ -1,0 +1,3 @@
+_base_ : ['../main/cp10_fedhello.yaml']
+# Arm fedhello of main, with the head aggregated (head-regime comparison, CP-10d 0015; see ./setting.yaml).
+aggregate_head: true

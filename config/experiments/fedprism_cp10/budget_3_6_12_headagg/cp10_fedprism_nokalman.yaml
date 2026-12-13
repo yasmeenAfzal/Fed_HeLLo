@@ -1,0 +1,3 @@
+_base_ : ['../budget_3_6_12/cp10_fedprism_nokalman.yaml']
+# Arm fedprism_nokalman of budget_3_6_12, with the head aggregated (head-regime comparison, CP-10d 0015; see ./setting.yaml).
+aggregate_head: true

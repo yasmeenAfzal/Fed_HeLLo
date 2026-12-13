@@ -247,3 +247,16 @@ def test_selection_protocol_s2c_three_settings(tmp_path):
     # all three within 0.001 of the best: tie order S2b, S2c, S2
     assert select(runs, seeds, 12, out=msgs.append, candidates=cands, settings=settings) == 'fedprism_s2b'
     assert select(runs, seeds, 12, out=msgs.append, candidates=cands, settings=settings + ['r500']) is None
+
+
+def test_planner_pairs_head_regime_on_base_model(tmp_path):
+    from plan_cp10_hours import plan, read_conf
+    _paired_run(tmp_path, 'main', 'fedhello', 0, 'NVIDIA L40')
+    _paired_run(tmp_path, 'main', 'fedhello', 1, 'NVIDIA RTX PRO 6000 Blackwell Server Edition')
+    runs = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    cmds = plan(runs, [('main_headagg', 0), ('main_headagg', 1), ('k5_headagg', 0)], ['fedhello', 'fedprism'], True,
+                ['L40S', 'RTX6000'], read_conf(), only_missing=True, out=msgs.append, base_suffix='_headagg')
+    assert cmds[0].startswith('GPU=L40 SETTING=main_headagg SEED=0 ARMS=fedhello:fedprism ')
+    assert cmds[1].startswith('GPU=RTX6000 SETTING=main_headagg SEED=1 ')
+    assert len(cmds) == 2 and any('(k5_headagg, seed 0): base group (k5, seed 0)' in m for m in msgs)
