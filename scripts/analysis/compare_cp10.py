@@ -21,7 +21,7 @@ from collections import defaultdict
 
 from cp10_runs import FEDPRISM, gpu_model, load_runs
 
-ARM_ORDER = ['fedprism_s2', 'fedprism_kalman_v1', 'fedprism_s1', 'fedprism_nokalman', 'fedprism_nokalman_step055',
+ARM_ORDER = ['fedprism_s2', 'fedprism_s2b', 'fedprism_kalman_v1', 'fedprism_s1', 'fedprism_nokalman', 'fedprism_nokalman_step055',
              'fedhello', 'fedhello_step055', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedhello_fedavgm']
 SETTINGS = ['main', 'budget_3_6_12', 'k5', 'r500']
 PAIRED_KEYS = ['fix_freeze_match', 'fix_lr_decay', 'prism_schedule', 'prism_val_holdout', 'prism_eval_isolate_rng']
@@ -30,6 +30,14 @@ PAIRED_KEYS = ['fix_freeze_match', 'fix_lr_decay', 'prism_schedule', 'prism_val_
 def last10(xs):
     xs = [x for x in xs if x is not None]
     return statistics.mean(xs[-10:]) if xs else None
+
+
+def best(xs):
+    """Best test accuracy over the evaluated rounds: the original Fed-HeLLo main.py metric (best_result). Reported
+    for comparison with the paper only; claims use last10. With sparse evaluation it is the max over the evaluated
+    rounds, not over all rounds."""
+    xs = [x for x in xs if x is not None]
+    return max(xs) if xs else None
 
 
 def msd(xs):
@@ -103,14 +111,15 @@ def main():
             print(f'WARNING: FEWER SEEDS for {short} ({", ".join(str(nseeds[x]) for x in short)} of {len(seeds)}); '
                   'their means and paired differences use only the seeds present')
         print('== accuracy, mean of the last 10 rounds (mean +- sd over seeds; n = seeds used)')
-        print(f'  {"arm":26s} {"rounds":>7s}  {"test":28s} {"val":28s} {"GPU h":>7s}')
+        print(f'  {"arm":26s} {"rounds":>7s}  {"test":28s} {"val":28s} {"GPU h":>7s}  {"test best (paper metric)":28s}')
         for x in arms:
             rs = [R[(x, k)] for k in seeds if (x, k) in R]
             t = [last10(acc(r, 'test_acc')) for r in rs]
             v = [last10(acc(r, 'val_acc')) for r in rs]
             h = sum(sum(q['times_s']['round'] for q in r['rounds']) for r in rs) / 3600
             nr = '/'.join(sorted({str(r['n_rounds']) for r in rs}))
-            print(f'  {x:26s} {nr:>7s}  {msd(t):28s} {msd(v):28s} {h:7.2f}')
+            b = [best(acc(r, 'test_acc')) for r in rs]
+            print(f'  {x:26s} {nr:>7s}  {msd(t):28s} {msd(v):28s} {h:7.2f}  {msd(b):28s}')
 
         if any(x == 'fedhello' for x, _ in R):
             for key, label in (('test_acc', 'test'), ('val_acc', 'val')):
@@ -127,6 +136,17 @@ def main():
                     if d:
                         per = '  '.join(f's{k}: {v:+.4f}' for k, v in d.items())
                         print(f'  {x:26s} {per}   mean {msd(list(d.values()))}')
+            print('== paired difference vs fedhello, per seed, BEST test accuracy over evaluated rounds '
+                  '(paper metric; reported only, not a claim)')
+            for x in arms:
+                if x == 'fedhello':
+                    continue
+                d = {k: best(acc(R[(x, k)], 'test_acc')) - best(acc(R[('fedhello', k)], 'test_acc'))
+                     for k in seeds if (x, k) in R and ('fedhello', k) in R
+                     and best(acc(R[(x, k)], 'test_acc')) is not None and best(acc(R[('fedhello', k)], 'test_acc')) is not None}
+                if d:
+                    print(f'  {x:26s} ' + '  '.join(f's{k}: {v:+.4f}' for k, v in d.items())
+                          + f'   mean {msd(list(d.values()))}')
             use_val = all(any(e.get('val_acc') is not None for e in r['ev']) for r in R.values())
             key = 'val_acc' if use_val else 'test_acc'
             print(f"== rounds to reach fedhello's mean-last-10 {key.split('_')[0]} accuracy (same seed); "

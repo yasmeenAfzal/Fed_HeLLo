@@ -560,3 +560,52 @@ exceed the published value + 1.0 and is planned after the audit.
 Per Yasmeen's inventory, partition aoraki_gpu_L40 holds NVIDIA L40 (aoraki18/19, feature l40) and L40S
 (aoraki31-33, feature l40s). `aoraki_gpu_nodes.conf` now pins L40 with `--constraint=l40` and L40S with
 `--constraint=l40s` instead of node lists; RTX6000 is not pinned. The in-job model check (exit 5 on mismatch) stays.
+
+## Budget diagnosis result, S2b pre-registration and reproduction finding (2026-12-13, patch 0012)
+Source: Yasmeen's message of 2026-12-13 and the files `diag_budget.txt`, `repro_r500.txt` and `power_table.txt`
+in her repo root (outputs of `diagnose_budget.py`, `repro_audit.py --settings r500` and
+`significance.py --power-only`). Numbers are as reported there.
+
+### Diagnosis verdict (D1-D5, budget_3_6_12 seeds 3 and 4, reference main)
+- **D2 is the mechanism.** With the gate closed, S2 falls back to S1 shrinkage, and S1 is the arm that failed
+  selection (test 0.212 main). Budget closes the gate far more often: open fraction 0.59-0.63 in the early rounds vs
+  0.87 in the reference; in seed 4 the S1 factor is 0 (update discarded) in 0.25 of the window's layer-rounds.
+- D4: seed 4 collapsed to 1 predicted class in rounds 0-19 and never recovered (val 0.10).
+- D5: fedprism_nokalman and Fed-HeLLo of the same job dipped (3 and 7 predicted classes) but recovered, so the
+  early dip is shared; the failure to recover is specific to S2.
+- D1 gate flapping is minor: ||applied|| / ||A|| 0.30 vs 0.375 on the round after a switch.
+- D3: layer-rounds with C < 2 are 3.8-4.6% in budget vs 0.2% in main.
+
+### S2b (pre-registered 2026-12-13, before any S2b run)
+- **Definition.** Identical to S2 when the gate is open (Kalman output applied). When the gate is closed, the plain
+  HT/Hajek estimate A is applied: the no-Kalman update, with no S1 shrinkage. The Kalman filter keeps running in
+  both cases, as in S2. No new constants (gate window 20, n >= 5, alpha 0.05, as S2).
+  Flag: `prism_stage2: s2b` (needs prism_kalman true); configs `cp10_fedprism_s2b.yaml` in main and budget_3_6_12.
+  The S1 factor is still computed and logged as a diagnostic; it does not touch the update.
+- **Rationale.** S1 is already shown to fail; S2b reduces exactly to no-Kalman wherever temporal averaging is not
+  supported by the gate. Verified on CPU: with the gate closed the tiny engine run equals fedprism_nokalman bit for
+  bit; with it open, S2b equals S2 (`tests/test_cp10d_stage2.py`).
+- **Selection (validation only).** Candidates S2 and S2b; settings main and budget_3_6_12; seeds 0-4. The existing
+  S2 runs are reused; each new S2b run goes on its group's device model (main s0 L40, s1 and s3 RTX6000, s2 and s4
+  L40S; budget_3_6_12 s0 and s4 L40S, s1-s3 RTX6000). Score: pooled mean over the 10 runs of the mean val accuracy
+  of the last 10 rounds. Eligible: no collapse (as before). Highest score wins; a difference below 0.001 is a tie,
+  and a tie goes to S2b (simpler fallback). `python scripts/analysis/select_cp10.py log/ --protocol s2b`.
+- **Consequence.** The winner becomes FedPRISM in every setting (main, budget_3_6_12, k5, r500), and the primary
+  significance tests are run on it. If S2b wins, the main and budget_3_6_12 primary results above are re-reported
+  with S2b (the S2b runs already exist by then; no other run is repeated). The FedPRISM arms of k5 and r500 wait
+  for the choice; their other arms (no-Kalman, Fed-HeLLo, m05, m09) do not depend on it.
+- This selection uses the 5 seeds whose test results are already known for S2. The choice itself uses only
+  validation, but it is not blind to the budget weak spot, which motivated S2b; it is reported as such.
+
+### Power (significance.py --power-only, main and budget_3_6_12 at 5 seeds)
+The table in `power_table.txt` is to be pasted here verbatim. It was not available to this patch, and no number is
+filled in from memory. The decision on k5 seeds (fixed at 5 unless this table says otherwise) is written here
+together with the table, before the k5 jobs.
+
+### Reproduction finding (r500 seed 0)
+- The metric explains about 2.8 of the 5.9-point gap: Fed-HeLLo best-over-rounds 75.34 vs last-10 72.59 (paper
+  78.49). FedPRISM v1 best 77.84; no-Kalman best 77.64.
+- The remaining ~3.2 points are to be explained by the audit ladder A-E (running: jobs 6825536-6825538).
+- **Reporting rule from now on:** both metrics are reported everywhere (compare_cp10.py prints the best-over-rounds
+  test accuracy, and the paired difference in it, next to the last-10 mean). Every claim stays on the
+  pre-registered last-10 mean. With sparse evaluation the best is over evaluated rounds only.

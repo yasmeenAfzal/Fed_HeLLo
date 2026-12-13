@@ -187,3 +187,44 @@ def test_s2_stats_script(tmp_path):
     late = next(x for x in out.splitlines() if 'all' in x and 'r21+' in x).split()
     assert early[5] == '0.000' and late[5] == '1.000'      # gate_open column
     assert late[7] == '0.500'                              # K_mean
+
+
+def test_selection_protocol_s2b_tie_goes_to_s2b(tmp_path):
+    from select_cp10 import PROTOCOLS, SETTINGS, select
+    from cp10_runs import canonical_arm
+    cands, seeds = PROTOCOLS['s2b']
+    assert cands == ['fedprism_s2', 'fedprism_s2b'] and seeds == [0, 1, 2, 3, 4]
+    assert canonical_arm('fedprism', {'prism': {'prism_kalman': True, 'prism_stage2': 's2b'}}) == 'fedprism_s2b'
+    for s in SETTINGS:
+        for k in seeds:
+            _sel_run(tmp_path, s, 'fedprism_s2', k, [0.5000] * 12)
+            _sel_run(tmp_path, s, 'fedprism_s2b', k, [0.5005] * 12)
+    runs = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    assert select(runs, seeds, 12, out=msgs.append, candidates=cands) == 'fedprism_s2b'   # tie (< 0.001): S2b
+    assert any('TIE' in m for m in msgs)
+    assert select(runs, seeds + [5], 12, out=msgs.append, candidates=cands) is None
+
+
+def test_selection_s2b_collapse_excludes_it(tmp_path):
+    from select_cp10 import PROTOCOLS, SETTINGS, select
+    cands, _ = PROTOCOLS['s2b']
+    for s in SETTINGS:
+        _sel_run(tmp_path, s, 'fedprism_s2', 0, [0.40] * 12)
+        _sel_run(tmp_path, s, 'fedprism_s2b', 0, [0.50] * 12, collapse_at=4 if s == SETTINGS[-1] else None)
+    assert select(load_runs([tmp_path / 'log'], verbose=False), [0], 12, out=[].append, candidates=cands) == 'fedprism_s2'
+
+
+def test_compare_reports_best_over_rounds(tmp_path):
+    import subprocess
+    for k in (0, 1):
+        _sel_run(tmp_path, 'main', 'fedhello', k, [0.40, 0.60] + [0.45] * 10)
+        _sel_run(tmp_path, 'main', 'fedprism_s2b', k, [0.50] * 12)
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'analysis' / 'compare_cp10.py'
+    out = subprocess.run([sys.executable, str(script), str(tmp_path / 'log')], capture_output=True, text=True,
+                         check=True).stdout
+    assert 'test best (paper metric)' in out and 'BEST test accuracy' in out
+    line = next(x for x in out.splitlines() if x.strip().startswith('fedhello ') and '+-' in x)
+    assert '0.5900' in line          # best test = 0.60 - 0.01 (helper writes test = val - 0.01); last-10 = 0.44
+    best_diff = out.split('BEST test accuracy')[1].splitlines()[1]
+    assert 'fedprism_s2b' in best_diff and '-0.1000' in best_diff

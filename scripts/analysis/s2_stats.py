@@ -18,7 +18,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cp10_runs import jl, load_runs  # noqa: E402
 
-ARMS = ('fedprism_s2', 'fedprism_s1', 'fedprism_kalman_v1')
+ARMS = ('fedprism_s2', 'fedprism_s2b', 'fedprism_s1', 'fedprism_kalman_v1')
 
 
 def stats(rows):

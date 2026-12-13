@@ -313,12 +313,12 @@ class PrismLayerState:
                  s2_window: int = 20, s2_min_n: int = 5, s2_alpha: float = 0.05):
         if sigma_mode not in ('per_tier', 'pooled'):
             raise ValueError(sigma_mode)
-        if stage2 not in (None, 's1', 's2'):
-            raise ValueError(f'stage2 must be None, s1 or s2, got {stage2}')
+        if stage2 not in (None, 's1', 's2', 's2b'):
+            raise ValueError(f'stage2 must be None, s1, s2 or s2b, got {stage2}')
         if stage2 == 's1' and kalman:
             raise ValueError('stage2 s1 replaces the Kalman stage: use it with kalman off')
-        if stage2 == 's2' and not kalman:
-            raise ValueError('stage2 s2 gates the Kalman stage: use it with kalman on')
+        if stage2 in ('s2', 's2b') and not kalman:
+            raise ValueError(f'stage2 {stage2} gates the Kalman stage: use it with kalman on')
         self.stage2, self.s2_window, self.s2_min_n, self.s2_alpha = stage2, s2_window, s2_min_n, s2_alpha
         self.cos_hist: List[float] = []          # S2: cos(z_t, z_t-1) of this layer, most recent last
         self.prev_z: Optional[torch.Tensor] = None
@@ -409,11 +409,14 @@ class PrismLayerState:
             shrink, v_round = s1_factor(D, wf, A)
             out.update(s1_factor=shrink, s1_var=v_round)
             s1_out = A if shrink is None else shrink * A
+        # closed-gate output: S2 applies the S1-shrunk update; S2b (CP-10d 0012) applies the plain estimate A
+        # (the no-Kalman update). s1_factor is still computed and logged for S2b, as a diagnostic only.
+        closed_out, closed_tag = (A, 'raw') if self.stage2 == 's2b' else (s1_out if self.stage2 else None, 's1')
         if self.stage2 == 's1':
             out.update(applied_norm=float(s1_out.norm()))
             self.last = out
             return s1_out
-        if self.stage2 == 's2':
+        if self.stage2 in ('s2', 's2b'):
             if self.prev_z is not None and self.prev_z.shape == A.shape:
                 na, nb = float(A.norm()), float(self.prev_z.norm())
                 if na > 0 and nb > 0:
@@ -433,10 +436,10 @@ class PrismLayerState:
                 self.P = self.Q = self.Q_raw = R
                 self.kf_init = True
                 out.update(K=1.0, R=R, clip=False)
-            if self.stage2 == 's2' and not out['s2_gate']:
-                out.update(applied_norm=float(s1_out.norm()), s2_applied='s1')
+            if self.stage2 in ('s2', 's2b') and not out['s2_gate']:
+                out.update(applied_norm=float(closed_out.norm()), s2_applied=closed_tag)
                 self.last = out
-                return s1_out
+                return closed_out
             out.update(applied_norm=out['A_norm'])
             self.last = out
             return A
@@ -450,13 +453,13 @@ class PrismLayerState:
         self.diag_x = x
         out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped, Q_raw=self.Q_raw, x_norm=float(x.norm()),
                    applied_norm=float(applied.norm()), **diag_pre)
-        if self.stage2 == 's2':
+        if self.stage2 in ('s2', 's2b'):
             # the filter keeps running (x, P, Q stay current); its output is applied only when the gate is open
-            out['s2_applied'] = 'kalman' if out['s2_gate'] else 's1'
+            out['s2_applied'] = 'kalman' if out['s2_gate'] else closed_tag
             if not out['s2_gate']:
-                out['applied_norm'] = float(s1_out.norm())
+                out['applied_norm'] = float(closed_out.norm())
                 self.last = out
-                return s1_out
+                return closed_out
         self.last = out
         return applied
 

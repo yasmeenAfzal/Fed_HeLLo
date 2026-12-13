@@ -1,0 +1,8 @@
+_base_ : ['./setting.yaml']
+# Arm: S2b (CP-10d 0012 candidate, pre-registered in docs/PRISM.md): identical to S2 when the gate is open;
+# when the gate is closed the plain estimate (the no-Kalman update) is applied instead of S1 shrinkage.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2b
+weighting: uniform

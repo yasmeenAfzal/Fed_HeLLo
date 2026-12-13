@@ -96,6 +96,32 @@ def test_s2_closed_equals_s1_and_open_uses_kalman():
     assert opened and len(s2.cos_hist) == 11
 
 
+def test_s2b_closed_applies_plain_estimate_and_open_equals_s2():
+    """CP-10d 0012: S2b = S2 when the gate is open; a closed gate applies A (the no-Kalman update), not S1."""
+    rng = np.random.default_rng(3)
+    s2 = PrismLayerState(kalman=True, stage2='s2')
+    s2b = PrismLayerState(kalman=True, stage2='s2b')
+    nk = PrismLayerState(kalman=False)
+    mean = torch.full((12,), 0.5, dtype=torch.float64)
+    opened = closed = False
+    for t in range(12):
+        D, w, pi, tiers = _round(rng, mean=mean, noise=0.3)
+        u2 = s2.step(D, w, pi, tiers, mode='eq3', round_=t)
+        ub = s2b.step(D, w, pi, tiers, mode='eq3', round_=t)
+        un = nk.step(D, w, pi, tiers, mode='eq3', round_=t)
+        assert s2b.last['s2_gate'] == s2.last['s2_gate']                 # same gate statistic
+        if s2b.last['s2_gate']:
+            opened = True
+            assert torch.equal(ub, u2) and s2b.last['s2_applied'] == 'kalman'
+        else:
+            closed = True
+            assert torch.equal(ub, un) and s2b.last.get('s2_applied', 'raw') == 'raw'
+        assert (s2b.x is None) == (s2.x is None) and (s2b.x is None or torch.equal(s2b.x, s2.x))
+    assert opened and closed
+    with pytest.raises(ValueError):
+        PrismLayerState(kalman=False, stage2='s2b')
+
+
 def test_s2_gate_stays_closed_on_uncorrelated_rounds():
     rng = np.random.default_rng(4)
     s2 = PrismLayerState(kalman=True, stage2='s2')
@@ -123,7 +149,8 @@ def run(tmp, cfg):
 @pytest.fixture(scope='module')
 def eng(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('cp10d_s')
-    return {n: run(tmp, n) for n in ['tiny_arm_fedprism_nokalman', 'tiny_arm_fedprism_s1', 'tiny_arm_fedprism_s2']}
+    return {n: run(tmp, n) for n in ['tiny_arm_fedprism_nokalman', 'tiny_arm_fedprism_s1', 'tiny_arm_fedprism_s2',
+                                     'tiny_arm_fedprism_s2b']}
 
 
 def test_engine_s1_logs_and_differs_from_nokalman(eng):
@@ -142,3 +169,11 @@ def test_engine_s2_closed_gate_equals_s1(eng):
     assert all(r['s2_gate'] is False for r in s2[1]['layers.jsonl'] if r['C'] >= 1)
     for t in s1[0]['rounds']:
         assert s1[0]['rounds'][t]['global_sha'] == s2[0]['rounds'][t]['global_sha'], t
+
+
+def test_engine_s2b_closed_gate_equals_nokalman(eng):
+    nk, b = eng['tiny_arm_fedprism_nokalman'], eng['tiny_arm_fedprism_s2b']
+    assert all(r['s2_gate'] is False for r in b[1]['layers.jsonl'] if r['C'] >= 1)
+    assert all(r['stage2'] == 's2b' for r in b[1]['rounds.jsonl'])
+    for t in nk[0]['rounds']:
+        assert nk[0]['rounds'][t]['global_sha'] == b[0]['rounds'][t]['global_sha'], t

@@ -31,7 +31,9 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
   prism_eval_isolate_rng  save the torch CPU/CUDA RNG state before evaluation and restore it after, so the
                    evaluation schedule cannot change training (default off: the equivalence path is unchanged)
   prism_stage2     none (default: current behaviour) | s1 (within-round shrinkage, needs prism_kalman false) |
-                   s2 (correlation-gated Kalman stage, needs prism_kalman true); CP-10d, see docs/PRISM.md
+                   s2 (correlation-gated Kalman stage, needs prism_kalman true; closed gate -> S1) |
+                   s2b (as s2, but a closed gate applies the plain estimate, i.e. the no-Kalman update);
+                   CP-10d, see docs/PRISM.md
   prism_drift      client-drift metrics against a rank-prism_drift_rank (64) all-layer LoRA oracle per client
                    (utils/drift.py, drift.jsonl); logging only, training unchanged; doubles local compute.
                    prism_drift_save_rounds: rounds whose per-epoch dW factors are saved (default none)
@@ -154,12 +156,12 @@ def _cfg(args):
         raise ValueError(c['prism_schedule'])
     if c['prism_stage2'] in ('none', 'None', ''):
         c['prism_stage2'] = None
-    if c['prism_stage2'] not in (None, 's1', 's2'):
-        raise ValueError(f"prism_stage2 must be none, s1 or s2, got {c['prism_stage2']}")
+    if c['prism_stage2'] not in (None, 's1', 's2', 's2b'):
+        raise ValueError(f"prism_stage2 must be none, s1, s2 or s2b, got {c['prism_stage2']}")
     if c['prism_stage2'] == 's1' and c['prism_kalman']:
         raise ValueError('prism_stage2 s1 replaces the Kalman stage: set prism_kalman false')
-    if c['prism_stage2'] == 's2' and not c['prism_kalman']:
-        raise ValueError('prism_stage2 s2 gates the Kalman stage: set prism_kalman true')
+    if c['prism_stage2'] in ('s2', 's2b') and not c['prism_kalman']:
+        raise ValueError(f"prism_stage2 {c['prism_stage2']} gates the Kalman stage: set prism_kalman true")
     if c['prism_drift'] and not c['fix_freeze_match']:
         raise ValueError('prism_drift needs fix_freeze_match true (the per-epoch hook lives in LocalUpdateExactFreeze)')
     return c
