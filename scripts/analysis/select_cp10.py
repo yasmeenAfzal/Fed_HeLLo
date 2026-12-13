@@ -20,6 +20,9 @@ Rules (do not change after the runs have started):
               fedprism_s2c; settings main, budget_3_6_12, k5; seeds 0-4 (15 runs per candidate); same score,
               no-collapse rule and TIE; tie order S2b, S2c, S2. --protocol s2b_k5: the same without S2c (used if the
               pre-registered hypothesis H is not supported by the diagnosis). Supersedes --protocol s2b.
+  --protocol prism_d_beta | prism_d_beta_s2b (pre-registered 2026-12-14, docs/PRISM.md "FedPRISM-D"): beta grid
+              0 / .25 / .5 / .75 / .9 on the S2 or the S2b base (the S2 vs S2b winner) at sweep_E5, seed 0; same
+              score and no-collapse rule; ties go to the smaller beta
   refusal     any missing or incomplete run, missing val accuracy or val_stats, or a (setting, seed) group whose
               candidates ran on different GPU types: no choice is printed (exit code 2)
 """
@@ -35,12 +38,20 @@ from cp10_runs import load_runs  # noqa: E402
 CANDIDATES = ['fedprism_kalman_v1', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055']
 SETTINGS = ['main', 'budget_3_6_12']
 SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2b', 'fedprism_s2c',
-              'fedprism_s2', 'fedprism_kalman_v1']
+              'fedprism_s2', 'fedprism_kalman_v1',
+              'fedprism_d_b025', 'fedprism_d_b05', 'fedprism_d_b075', 'fedprism_d_b09',   # beta = 0 is the plain arm
+              'fedprism_s2b_d_b025', 'fedprism_s2b_d_b05', 'fedprism_s2b_d_b075', 'fedprism_s2b_d_b09']
 PROTOCOLS = {   # name: (candidates, seeds, settings)
     'cp10d': (CANDIDATES, [0, 1, 2], SETTINGS),
     's2b': (['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4], SETTINGS),                     # 0012, superseded
     's2c': (['fedprism_s2', 'fedprism_s2b', 'fedprism_s2c'], [0, 1, 2, 3, 4], ['main', 'budget_3_6_12', 'k5']),
     's2b_k5': (['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4], ['main', 'budget_3_6_12', 'k5']),   # if H fails
+    # CP-10d 0016: FedPRISM-D beta on the grid {0, .25, .5, .75, .9}; beta 0 = the base arm itself. One protocol per
+    # base; the one matching the S2 vs S2b winner is used (docs/PRISM.md "FedPRISM-D").
+    'prism_d_beta': (['fedprism_s2', 'fedprism_d_b025', 'fedprism_d_b05', 'fedprism_d_b075', 'fedprism_d_b09'],
+                     [0], ['sweep_E5']),
+    'prism_d_beta_s2b': (['fedprism_s2b', 'fedprism_s2b_d_b025', 'fedprism_s2b_d_b05', 'fedprism_s2b_d_b075',
+                          'fedprism_s2b_d_b09'], [0], ['sweep_E5']),
 }
 TIE = 0.001
 COLLAPSE_AFTER = 2

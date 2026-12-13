@@ -1,0 +1,3 @@
+_base_ : ['./cp10_fedprism.yaml']
+# Ablation (CP-10d 0016): S2 (cp10_fedprism.yaml) plus SCAFFOLD (option II) with HT-weighted server control.
+prism_d_mode: scaffold

@@ -1,0 +1,4 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d 0016 test only: prism_d_mode scaffold, beta 0.0 on the tiny config.
+prism_d_mode: scaffold
+prism_d_beta: 0.0

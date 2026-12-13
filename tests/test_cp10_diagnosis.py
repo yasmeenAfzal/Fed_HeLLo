@@ -158,3 +158,26 @@ def test_compare_regimes_pairs_and_families(tmp_path):
     assert res[('fedhello', 'main', 'collapse')] == [(0, 5), (0, 5)]
     r3 = res['R3']['main_headagg']
     assert r3['n'] == 5 and abs(r3['mean'] - (0.07 + 0.001 * 2 - 0.02)) < 1e-9 and r3['verdict'] == 'SIGNIFICANT'
+
+
+def test_fedprism_d_check_verdict(tmp_path):
+    from fedprism_d_check import check
+    def add(setting, arm, seed, val, gd, rd, collapse=False):
+        d = _run(tmp_path, setting, arm, seed, val)
+        (d / 'drift.jsonl').write_text(''.join(json.dumps({'round': t, 'global_drift': {'one_minus_cos': gd},
+                                                           'mean_rel_drift_trained': rd}) + '\n' for t in range(len(val))))
+        if collapse:
+            rows = [json.loads(x) for x in (d / 'eval.jsonl').read_text().splitlines()]
+            rows[3]['val_stats']['n_classes_pred'] = 1
+            (d / 'eval.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    for s in ('sweep_E1', 'sweep_E5'):
+        for k in (1, 2, 3):
+            add(s, 'fedhello', k, [0.40] * 12, 0.5, 1.0)
+            add(s, 'fedprism_d_b05', k, [0.45] * 12, 0.4, 0.9, collapse=(s == 'sweep_E5' and k == 2))
+    R = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    ok, res = check(R, 'fedprism_d_b05', 'fedhello', ['sweep_E1', 'sweep_E5'], [1, 2, 3], out=msgs.append)
+    assert res['sweep_E1']['ok'] and not res['sweep_E5']['C3'] and not ok
+    assert 'NOT SUCCESSFUL' in msgs[-1]
+    ok1, _ = check(R, 'fedprism_d_b05', 'fedhello', ['sweep_E1'], [1, 2, 3], out=msgs.append)
+    assert ok1

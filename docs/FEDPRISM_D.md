@@ -1,5 +1,10 @@
 # FedPRISM-D: drift-corrected local steps (DESIGN ONLY, CP-10d 0008 C)
 
+> **Superseded in part (CP-10d 0016).** The implemented FedPRISM-D follows Yasmeen's 2026-12-14 specification:
+> download only, the server direction is the update the server last applied per layer (not a phase-1 gradient
+> upload as in section 2 below), and the success criterion is the one in docs/PRISM.md "FedPRISM-D (0016)".
+> Sections 3 (unbiasedness discussion), 5 (SCAFFOLD) and the no-guarantee statement still apply.
+
 Status: a proposal for review. Nothing here is implemented. It is implemented only after approval, and the
 choices marked "pre-registered" are fixed before any run.
 

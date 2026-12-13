@@ -1,0 +1,5 @@
+_base_ : ['./cp10_fedprism.yaml']
+# Arm FedPRISM-D (CP-10d 0016, docs/PRISM.md "FedPRISM-D"): S2 (the frozen FedPRISM, cp10_fedprism.yaml) plus the
+# Mime-Lite-style local step along the server's last applied per-layer update, beta = 0.9 (grid point).
+prism_d_mode: mime
+prism_d_beta: 0.9

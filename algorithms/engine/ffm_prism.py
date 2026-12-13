@@ -34,6 +34,9 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    s2 (correlation-gated Kalman stage, needs prism_kalman true; closed gate -> S1) |
                    s2b (as s2, but a closed gate applies the plain estimate, i.e. the no-Kalman update);
                    CP-10d, see docs/PRISM.md
+  prism_d_mode     none (default) | mime (FedPRISM-D: Mime-Lite-style local step along the server's last applied
+                   per-layer update, norm-matched, weight prism_d_beta; download only) | scaffold (ablation: SCAFFOLD
+                   with HT-weighted server control); utils/prism_d.py, CP-10d 0016
   prism_ess_guard  default false. true (S2c, needs prism_stage2 s2b): in the adaptive blend, a layer-round whose
                    Hajek weights have Kish ESS < 2 uses Eq. 3 (lambda = 0); CP-10d 0013, see docs/PRISM.md
   prism_drift      client-drift metrics against a rank-prism_drift_rank (64) all-layer LoRA oracle per client
@@ -78,7 +81,7 @@ PRISM_DEFAULTS = dict(
     server_momentum=0.0, server_lr=1.0, fix_lr_decay=False, fix_freeze_match=False, prism_out=None,
     prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
     prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
-    prism_stage2=None, prism_ess_guard=False, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
+    prism_stage2=None, prism_ess_guard=False, prism_d_mode='none', prism_d_beta=0.0, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -166,6 +169,12 @@ def _cfg(args):
         raise ValueError(f"prism_stage2 {c['prism_stage2']} gates the Kalman stage: set prism_kalman true")
     if c['prism_ess_guard'] and (c['prism_stage2'] != 's2b' or c['prism_agg'] != 'adaptive'):
         raise ValueError('prism_ess_guard (S2c) needs prism_stage2 s2b and prism_agg adaptive')
+    if c['prism_d_mode'] not in ('none', 'mime', 'scaffold'):
+        raise ValueError(f"prism_d_mode must be none, mime or scaffold, got {c['prism_d_mode']}")
+    if c['prism_d_mode'] != 'none' and not c['fix_freeze_match']:
+        raise ValueError('prism_d_mode needs fix_freeze_match true (the gradient hook lives in LocalUpdateExactFreeze)')
+    if c['prism_d_mode'] == 'mime' and not 0.0 <= float(c['prism_d_beta']) <= 1.0:
+        raise ValueError('prism_d_beta must be in [0, 1]')
     if c['prism_drift'] and not c['fix_freeze_match']:
         raise ValueError('prism_drift needs fix_freeze_match true (the per-epoch hook lives in LocalUpdateExactFreeze)')
     return c
@@ -197,8 +206,12 @@ class LocalUpdateExactFreeze(LocalUpdate):
     the lr = 0 group when its EXACT layer index (`.layer.<j>.`) is excluded, instead of any substring match.
     Used only when the flag is on; LocalUpdate itself is not changed.
     epoch_hook (CP-10d 0008, drift metrics): if set, called as epoch_hook(model, epoch) after each local epoch;
-    it only reads the weights."""
+    it only reads the weights.
+    grad_hook (CP-10d 0016, FedPRISM-D / SCAFFOLD): if set, called as grad_hook(model, accelerator) after each
+    backward and before optimizer.step(); it edits the gradients of the trained LoRA layers. None (default): the
+    loop is unchanged."""
     epoch_hook = None
+    grad_hook = None
 
     def lora_tuning(self, model, ldr_train, args, client_index, client_real_id, round, hete_group_id):
         import numpy as _np
@@ -230,6 +243,8 @@ class LocalUpdateExactFreeze(LocalUpdate):
                     optimizer.zero_grad()
                     loss = model(**batch).loss
                     accelerator.backward(loss)
+                    if self.grad_hook is not None:
+                        self.grad_hook(model, accelerator)
                     optimizer.step()
                     if accelerator.is_local_main_process:
                         total_loss.append(loss.detach().float().cpu())
@@ -291,6 +306,8 @@ def ffm_prism(args):
         raise ValueError(f'model has {len(state.layers)} LoRA layers, config lora_layer = {l}')
     solver_cls = LocalUpdateExactFreeze if cfg['fix_freeze_match'] else LocalUpdate
     momentum_buf = {}
+    from utils.prism_d import ClientCorrection
+    corr = ClientCorrection(cfg['prism_d_mode'], float(cfg['prism_d_beta']), args.num_users)
     pseed = int(getattr(args, 'prism_seed', args.seed))   # seed + repeat index, set in main.py
     rep = int(getattr(args, 'prism_repeat', 0))
     run_dir = cfg['prism_out'] or os.path.join(args.log_path, 'prism')
@@ -420,12 +437,15 @@ def ffm_prism(args):
         local_solver = solver_cls(args=args)
         local_losses, local_updates, delta_norms, metas, loss_tier = [], [], [], [], {}
         head_updates = []
+        ctrl_deltas, ctrl_pis, corr.bytes_down = [], [], 0
         if drift is not None:
             drift.begin_round(global_model)
         for num_index, i in enumerate(selected_idxs):
             if drift is not None:
                 rng_start, c_ep, o_ep = drift.rng_get(), [], []
                 local_solver.epoch_hook = drift.client_hook(c_ep)
+            if corr.mode != 'none':   # FedPRISM-D / SCAFFOLD: gradient edit for the layers this client trains
+                local_solver.grad_hook = corr.grad_hook(i, set(int(x) for x in args.block_ids_list[i]))
             local_model, local_loss, no_weight_lora = local_solver.lora_tuning(
                 model=copy.deepcopy(net_glob), ldr_train=data_loader_list[i], args=args, client_index=num_index,
                 client_real_id=i, round=t, hete_group_id=args.user_groupid_list[i])
@@ -445,6 +465,11 @@ def ffm_prism(args):
                 if 'lora' in k:
                     if int(re.findall(r"\d+", k)[0]) not in no_weight_lora:
                         model_update[k] = local_model[k].detach().cpu() - global_model[k].detach().cpu()
+            local_solver.grad_hook = None
+            if corr.mode == 'scaffold' and model_update:
+                ctrl_deltas.append(corr.scaffold_client_end(i, model_update, args.tau * len(data_loader_list[i]),
+                                                            args.local_lr))
+                ctrl_pis.append({j: float(pi_all[i][j]) for j in range(l)})
             if model_update:
                 delta_norms.append(torch.norm(torch.cat([torch.flatten(v) for v in model_update.values()])))
             local_updates.append(model_update)
@@ -461,6 +486,8 @@ def ffm_prism(args):
         t3 = time.time()
         mom = float(cfg['server_momentum'])
         sstep = float(cfg['server_step'])
+        d_before = ({k: global_model[k].detach().cpu().clone() for k in global_model if 'lora' in k}
+                    if corr.mode == 'mime' else None)
         if mom > 0 or sstep != 1.0:
             before = {k: global_model[k].detach().cpu().clone() for k in global_model if 'lora' in k or 'classifier' in k}
         global_model, diag = prism_average_lora(args, global_model, local_updates, metas, state, round_=t)
@@ -476,6 +503,9 @@ def ffm_prism(args):
             ntot = float(sum(n for n, _ in head_updates))
             for k in head_updates[0][1]:
                 global_model[k] = global_model[k].detach().cpu() + sum((n / ntot) * u[k] for n, u in head_updates)
+        d_norms = corr.end_round(d_before, {k: global_model[k] for k in d_before}) if d_before is not None else {}
+        if ctrl_deltas:
+            corr.scaffold_server(ctrl_deltas, ctrl_pis)
         times['aggregate'] = time.time() - t3
         drift_row = drift.end_round(t, global_model) if drift is not None else None
         head_change = float(torch.sqrt(sum(((global_model[k].detach().cpu().double() - v.double()) ** 2).sum()
@@ -525,6 +555,7 @@ def ffm_prism(args):
         stat = [d for d in diag.values() if d.get('C', 0) >= 2]
         bytes_up = sum(v.numel() * v.element_size() for u in local_updates for v in u.values())
         bytes_up += sum(v.numel() * v.element_size() for _, u in head_updates for v in u.values())
+        bytes_up += sum(v.numel() * 4 for d in ctrl_deltas for v in d.values())   # SCAFFOLD control deltas
         log.append('rounds.jsonl', {
             'round': t, 'selected': [int(i) for i in selected_idxs], 'lr': args.local_lr,
             'train_loss': train_loss, 'train_loss_tier': {k: float(np.mean(v)) for k, v in loss_tier.items()},
@@ -540,7 +571,11 @@ def ffm_prism(args):
             'mean_rel_drift_all': None if drift_row is None else drift_row['mean_rel_drift_all'],
             'mean_s1_factor': _mean_of(diag, 's1_factor'),
             'frac_s2_gate_open': _frac_true(diag, 's2_gate'),
-            'head_change_norm': head_change,   # server-side change of the classifier head (not uploaded, not filtered)
+            'head_change_norm': head_change,
+            'prism_d': None if corr.mode == 'none' else {
+                'mode': corr.mode, 'beta': corr.beta, 'bytes_down_extra': corr.bytes_down,
+                'server_dir_layers': len(corr.u), 'mean_applied_layer_norm': float(np.mean(list(d_norms.values())))
+                if d_norms else None, 'control_keys': len(corr.c)},   # server-side change of the classifier head (not uploaded, not filtered)
             'times_s': times, 'overhead_frac': (times['alloc'] + times['aggregate']) / max(times['round'], 1e-9),
         })
         sc = state.scores.scores()

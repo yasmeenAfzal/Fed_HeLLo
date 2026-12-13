@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# Arm S2b (CP-10d 0012 candidate) in the local-epoch sweep; base of the S2b FedPRISM-D arms (0016).
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2b
+weighting: uniform

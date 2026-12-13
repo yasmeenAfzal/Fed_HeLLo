@@ -260,3 +260,18 @@ def test_planner_pairs_head_regime_on_base_model(tmp_path):
     assert cmds[0].startswith('GPU=L40 SETTING=main_headagg SEED=0 ARMS=fedhello:fedprism ')
     assert cmds[1].startswith('GPU=RTX6000 SETTING=main_headagg SEED=1 ')
     assert len(cmds) == 2 and any('(k5_headagg, seed 0): base group (k5, seed 0)' in m for m in msgs)
+
+
+def test_prism_d_beta_protocols_both_bases(tmp_path):
+    from select_cp10 import PROTOCOLS, SETTINGS, select
+    for name, base, pre in (('prism_d_beta', 'fedprism_s2', 'fedprism_d_b'),
+                            ('prism_d_beta_s2b', 'fedprism_s2b', 'fedprism_s2b_d_b')):
+        cands, seeds, settings = PROTOCOLS[name]
+        assert cands == [base] + [pre + b for b in ('025', '05', '075', '09')]
+        assert seeds == [0] and settings == ['sweep_E5']
+    cands, seeds, settings = PROTOCOLS['prism_d_beta_s2b']
+    score = dict(zip(cands, [0.5000, 0.5005, 0.4900, 0.4000, 0.3000]))     # beta 0 and 0.25 tie: beta 0 wins
+    for a in cands:
+        _sel_run(tmp_path, 'sweep_E5', a, 0, [score[a]] * 12)
+    runs = load_runs([tmp_path / 'log'], verbose=False)
+    assert select(runs, seeds, 12, out=[].append, candidates=cands, settings=settings) == 'fedprism_s2b'

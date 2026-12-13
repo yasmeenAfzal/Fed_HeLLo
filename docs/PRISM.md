@@ -682,7 +682,7 @@ mean lambda* 0.29 vs 0.17-0.38. Condition (a) fails, so H is not supported. Per 
 ### Exploratory (NOT confirmatory): early collapse across arms
 Labelled exploratory: not pre-registered, from existing logs only, nothing is chosen from it, and no change is
 proposed from it until Yasmeen has reviewed it.
-Observation that motivated it (Yasmeen): the failures share an early single-class collapse (min distinct predicted
+Observation that motivated it (Yasmeen; corrected below: Fed-HeLLo does collapse early too): the failures share an early single-class collapse (min distinct predicted
 classes 1-3 in rounds 1-20) and slow recovery: k5 s1 no-Kalman, budget s4 S2, kalman_v1 main s0 and budget s1,
 FedAvgM m09; Fed-HeLLo never below 8 classes.
 `python scripts/analysis/explore_collapse.py log/ --settings main budget_3_6_12 k5 r500` prints, per setting and arm
@@ -736,3 +736,75 @@ group's model and measured TIME.
   the 3 headagg settings, bootstrap CI > 0) as its own family. It does not replace the frozen-regime primary claim;
   both are reported, and the regimes are never pooled.
 - Validation only for any choice; no choice is planned from these runs. Test is reported.
+
+## FedPRISM-D (implemented, patch 0016; pre-registered 2026-12-14 before any run)
+Spec (Yasmeen, 2026-12-14): Mime-Lite-style local step using the server's per-layer estimated update from the selected
+S2 / S2b variant, download only; beta chosen on validation; ablation SCAFFOLD with HT-weighted server control.
+
+**Definition** (`prism_d_mode: mime`, `prism_d_beta`; utils/prism_d.py). After round t-1 the server keeps, per LoRA
+layer l, Delta_l = the LoRA update it actually applied (estimator output after server_step / FedAvgM), and sends
+u_l = Delta_l / ||Delta_l|| to each client of round t for the layers it trains (download only; +1 LoRA-sized vector
+per trained layer, logged as bytes_down_extra). In every local step the gradient of each trained layer (its LoRA
+tensors concatenated) is replaced by d_l = (1 - beta) g_l - beta ||g_l|| u_l: the server direction, as a descent
+direction, scaled to the current gradient's norm. The norm matching is a design choice made here: it is
+scale-free (unchanged under fp16 loss scaling) and needs no conversion between update units and gradient units
+(AdamW steps are not gradients). beta = 0, round 0 and layers without a stored update are the plain client
+(checked bit for bit on CPU: `tests/test_cp10d_prism_d.py`).
+**Known risk, stated before any run.** The CP-10d diagnosis found consecutive aggregated updates nearly orthogonal
+(median cos(z_t, z_t-1) 0.01-0.07). The previous round's applied update is therefore only weakly aligned with the
+current round's mean update; the correction may mostly add a stale direction. beta = 0 is in the grid, so "no
+correction" can win the selection.
+**SCAFFOLD ablation** (`prism_d_mode: scaffold`): option II controls per client and trained layer, server control
+updated with Horvitz-Thompson weights 1/pi_il over the contributors, divided by N clients; control deltas count in
+bytes_up. With AdamW the option II control is in Adam-step units, not gradient units (stated, not corrected); a
+client's control is on average about 10 rounds old when used again with 10 of 100 clients per round.
+No convergence guarantee is claimed for either.
+
+**beta selection (validation only).** Grid beta in {0, 0.25, 0.5, 0.75, 0.9}; beta = 0 is the frozen FedPRISM arm
+itself. Setting sweep_E5 (E = 5, drift on), seed 0. Score: val accuracy, mean of the last 10 rounds; no-collapse
+rule; ties (< 0.001) go to the smaller beta. `python scripts/analysis/select_cp10.py log/ --protocol prism_d_beta`.
+**Parameterised over the base.** Every FedPRISM-D and SCAFFOLD config exists on both bases in sweep_E1/E3/E5/E7:
+`cp10_fedprism_d_b*.yaml` / `cp10_fedprism_scaffold.yaml` on S2 (cp10_fedprism.yaml) and
+`cp10_fedprism_s2b_d_b*.yaml` / `cp10_fedprism_s2b_scaffold.yaml` on S2b (cp10_fedprism_s2b.yaml); each pair
+differs only in prism_stage2 (checked). The base is the winner of `select_cp10.py --protocol s2b_k5`, and the
+matching protocol is used: `--protocol prism_d_beta` (S2) or `--protocol prism_d_beta_s2b` (S2b). No file is edited
+after the selection.
+
+**Success (pre-registered).** Arm = FedPRISM-D with the chosen beta; settings sweep_E1 and sweep_E5; seeds 1, 2, 3
+(seed 0 chose beta); paired by seed with fedhello on the same device model; means over the seeds. SUCCESS only if,
+at BOTH E = 1 and E = 5: C1 global_drift 1 - cos (mean over rounds) lower than fedhello; C2 mean rel_drift_trained
+lower than fedhello; C3 no early single-class collapse (no evaluated round 1-20 with one predicted class) in any
+seed; C4 val accuracy (last-10 mean) higher than fedhello. `python scripts/analysis/fedprism_d_check.py log/ --arm
+fedprism_d_b<chosen>` prints C1-C4 and the verdict; test accuracy is printed after it. Secondary (no verdict): the same
+table vs FedPRISM without -D, and SCAFFOLD vs fedhello. With 3 seeds this is a direction check, not a significance
+test, and it is reported as such.
+**Caveat on C1 / C2, stated before any run.** The drift oracle (0008 A) is the same client trained without any
+correction (rank-64 LoRA on all layers). A correction that pulls a client towards the server direction moves it away
+from its own uncorrected oracle, so rel_drift_trained can rise by construction even if the global update improves.
+The criteria are kept as specified; this is how a C2 failure would have to be read.
+
+**Runs (nothing submitted).** Configs `cp10_fedprism_d_b{025,05,075,09}.yaml` and `cp10_fedprism_scaffold.yaml` in
+sweep_E1/E3/E5/E7. Step 1, beta: sweep_E5 seed 0, the four D arms on the chosen base, plus
+the base itself (beta 0: fedprism for S2, fedprism_s2b for S2b). Step 2, check: sweep_E1 and sweep_E5, seeds 1-3,
+arms fedhello, the base, its D arm with the chosen beta, its SCAFFOLD arm. Drift doubles local compute and keeps a second model in memory: run
+`cp10_memcheck` on a sweep setting before packing, and use the planner with `--measured`; the planner flags missing
+measurements for E > 1.
+
+### Exploratory collapse analysis: output and readings (2026-12-14; EXPLORATORY, not confirmatory)
+Source: `explore_collapse.txt` in Yasmeen's repo root (output of `explore_collapse.py`); readings are Yasmeen's and
+are exploratory as well. Nothing is chosen from them.
+1. **Early collapse (<= 3 predicted classes in rounds 1-20) is common to ALL arms, Fed-HeLLo included:** Fed-HeLLo
+   budget_3_6_12 2/5, k5 1/5, main 2/5, r500 1/3. **Correction:** the earlier note in this file ("Fed-HeLLo never
+   below 8 classes") is wrong. Collapse itself does not determine the outcome; non-recovery does (e.g. budget: FedAvgM
+   m05 collapsed runs +2.1 vs Fed-HeLLo; fedprism_s2 seed 4 -33).
+2. **E2 refutes "uneven PRISM weights cause it":** PRISM layer-rounds with largest weight > 0.9 are FEWER than with
+   Eq. 3 (budget 0.04 vs 0.069; k5 0.067 vs 0.100), and all come from C = 1 rounds.
+3. **E3:** the head never moved in any run (frozen random initialisation, bug 4.8). This is common to all arms, so it
+   cannot explain differences between arms. The head-regime plan (0015) stays as a test of a shared fix of bug 4.8,
+   pre-registered as a regime comparison, not as an explanation of the arm differences.
+4. **Non-recovery coincides with small early effective steps:** collapsed runs' early val logit norm is about 1.2
+   (FedAvgM m09), 1.3 (S1) and 1.39 (S2, budget) vs about 1.7-1.8 for no-Kalman, Fed-HeLLo and m05; the low-norm arms
+   carry the large deficits. Consistent with D2 (S2's closed-gate S1 fallback) and in line with S2b, which removes
+   that fallback. Not a confirmatory result; the S2 vs S2b selection (validation only) decides.
+Status: the s2b_k5 selection runs were submitted by Yasmeen (15 jobs); the choice is made with
+`select_cp10.py --protocol s2b_k5` once they finish.
