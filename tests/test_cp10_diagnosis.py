@@ -91,3 +91,49 @@ def test_diagnose_any_arm_with_weights(tmp_path):
     assert ' 0.50 ' in win                                  # C <= 2 and ESS < 2 in one of the two layers
     assert any(m.strip().startswith('ref s0 w') for m in msgs)
     assert any('layer  0:' in m and 'max A/med 10.0' in m for m in msgs)
+
+
+def test_explore_collapse_e1_e2_e3(tmp_path):
+    """CP-10d 0014 (exploratory script): E1 collapse counts and paired deficits, E2 dominant-weight fractions,
+    E3 head movement and logit norm / entropy split by collapse."""
+    from explore_collapse import explore
+    n = 25
+    def ev_run(arm, seed, collapse, final):
+        val = [0.3] * (n - 10) + [final] * 10
+        d = _run(tmp_path, 'k5', arm, seed, val,
+                 [{'round': t, 'layer': 0, 'C': 1 if (t < 10 and arm != 'fedhello') else 3, 'lambda': 0.0,
+                   'w_max': 1.0 if (t < 10 and arm != 'fedhello') else 1 / 3, 'ess_f': 1.0, 'A_norm': 1.0}
+                  for t in range(n)])
+        rows = [json.loads(x) for x in (d / 'eval.jsonl').read_text().splitlines()]
+        for r in rows:
+            r['val_stats'] = {'n_classes_pred': 1 if (collapse and 2 <= r['round'] <= 6) else 40,
+                              'logit_norm': 20.0 if collapse else 5.0, 'entropy': 0.5 if collapse else 3.0}
+        (d / 'eval.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        (d / 'rounds.jsonl').write_text(''.join(json.dumps({'round': t, 'train_loss': 1.0, 'selected': [0, 1, 2],
+                                                            'head_change_norm': 0.0}) + '\n' for t in range(n)))
+    for k in range(3):
+        ev_run('fedhello', k, False, 0.50)
+        ev_run('fedprism_nokalman', k, k == 1, 0.30 if k == 1 else 0.52)
+    R = load_runs([tmp_path / 'log'], verbose=False)
+    msgs = []
+    res = explore(R, None, 1, 20, 3, 0.9, out=msgs.append)
+    assert all(m.startswith('\n[EXPLORATORY]') or m.startswith('[EXPLORATORY]') for m in msgs)
+    nk = res[('k5', 'fedprism_nokalman')]
+    assert nk['collapsed'] == [1] and nk['n'] == 3
+    assert abs(nk['d_col'][0] + 0.20) < 1e-9 and all(abs(x - 0.02) < 1e-9 for x in nk['d_non'])
+    assert res[('k5', 'fedhello')]['collapsed'] == []
+    assert abs(nk['E2'] - 0.45) < 1e-9 and res[('k5', 'fedhello')]['E2'] == 0.0   # rounds 1-9 of 1-20 have w = 1
+    assert nk['head_moved'] == 'no (0)'
+    e3 = next(m for m in msgs if 'E3' in m and 'fedprism_nokalman' in m)
+    assert '20.00' in e3 and '5.00' in e3
+
+
+def test_weight_rows_recomputes_eq3_without_pi():
+    from diagnose_budget import weight_rows
+    run = {'man': {'prism': {'prism_agg': 'eq3', 'prism_alloc': 'fedhello', 'weighting': 'uniform'}},
+           'rounds': [{'round': 0, 'selected': [7, 3, 5]}]}
+    rows = [{'round': 0, 'layer': 0, 'C': 2, 'contributors': [0, 2], 'lambda': 0.0, 'A_norm': 1.0},
+            {'round': 0, 'layer': 1, 'C': 1, 'contributors': [1], 'lambda': 0.0, 'A_norm': 1.0}]
+    out, src = weight_rows(run, rows)
+    assert src == 'recomputed (eq3)'
+    assert out[0]['w_max'] == 0.5 and abs(out[0]['ess_f'] - 2.0) < 1e-12 and out[1]['w_max'] == 1.0

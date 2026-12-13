@@ -121,7 +121,19 @@ def weight_rows(run, rows=None):
     src = 'logged'
     if not any(r.get('ess_f') is not None for r in rows):
         src = 'not available'
-        if p.get('prism_alloc', 'prism') == 'prism' and man.get('c_i') is not None:
+        if p.get('prism_agg') == 'eq3':             # Eq. 3 needs no pi: w = omega / sum omega over contributors
+            src = 'recomputed (eq3)'
+            sel = {x['round']: x['selected'] for x in run['rounds']}
+            n_i, uniform = man.get('n_i'), p.get('weighting', 'uniform') == 'uniform'
+            for r in rows:
+                idx = r.get('contributors') or []
+                if not idx or r['round'] not in sel or (not uniform and n_i is None):
+                    continue
+                cl = [sel[r['round']][i] for i in idx]
+                om = np.ones(len(cl)) if uniform else np.asarray([n_i[i] for i in cl], dtype=np.float64)
+                w3 = om / om.sum()
+                r.update(ess_f=kish(w3), ess_3=kish(w3), w_max=float(np.max(w3)))
+        elif p.get('prism_alloc', 'prism') == 'prism' and man.get('c_i') is not None:
             from utils.prism import water_fill
             src = 'recomputed'
             sel = {x['round']: x['selected'] for x in run['rounds']}

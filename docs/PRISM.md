@@ -665,3 +665,41 @@ The output is pasted here as reported, with the verdict, before any selection ru
 - The winner becomes FedPRISM in every setting (cp10_fedprism.yaml), and the primary significance tests use it.
   Caveat, stated in advance: S2b and S2c were proposed after seeing test results in budget_3_6_12 and k5; the choice
   uses only validation, but it is not blind, and it is reported as such.
+
+## H verdict, selection S2 vs S2b, exploratory collapse analysis (2026-12-14, patch 0014)
+Source: Yasmeen's message of 2026-12-14 and `diag_k5.txt` in her repo root (output of `diagnose_budget.py --setting k5
+--seeds 1 --arm fedprism_nokalman --weights`). Numbers as reported there.
+
+### H: NOT SUPPORTED
+The collapsed run (k5 seed 1, no-Kalman) has the same blend-weight statistics as the non-collapsed seeds of the same
+arm: fraction of layer-rounds with ESS < 2 0.17 vs 0.17-0.24; C <= 2 0.24 vs 0.26-0.31; largest weight 1.00 in all;
+mean lambda* 0.29 vs 0.17-0.38. Condition (a) fails, so H is not supported. Per the pre-registration:
+- **S2c stays OUT of the selection.** Its code and configs remain (flag off by default) but are not used for any
+  claim or choice.
+- **The selection is `--protocol s2b_k5`:** S2 vs S2b, settings main, budget_3_6_12 and k5, seeds 0-4, validation
+  only, no-collapse rule, a tie (< 0.001) goes to S2b. Everything else as written in the S2c section above.
+
+### Exploratory (NOT confirmatory): early collapse across arms
+Labelled exploratory: not pre-registered, from existing logs only, nothing is chosen from it, and no change is
+proposed from it until Yasmeen has reviewed it.
+Observation that motivated it (Yasmeen): the failures share an early single-class collapse (min distinct predicted
+classes 1-3 in rounds 1-20) and slow recovery: k5 s1 no-Kalman, budget s4 S2, kalman_v1 main s0 and budget s1,
+FedAvgM m09; Fed-HeLLo never below 8 classes.
+`python scripts/analysis/explore_collapse.py log/ --settings main budget_3_6_12 k5 r500` prints, per setting and arm
+(complete runs with the 0007c flags only):
+- E1 how many runs have min distinct predicted classes <= 3 in rounds 1-20 (0-based, inclusive; val_stats), and the
+  paired final difference vs Fed-HeLLo (test, last-10 mean) for collapsed and non-collapsed runs separately;
+- E2 in rounds 1-20, the fraction of layer-rounds whose blend has one dominant client (largest weight > 0.9), the
+  fraction with C = 1, and dominant with C >= 2; Fed-HeLLo and FedAvgM use Eq. 3 (equal weights), recomputed from
+  the contributors, so they are the reference;
+- E3 whether the global head ever moved (head_change_norm; bug 4.8: the head is never aggregated, so 0 is expected
+  in every arm), and mean val logit norm and predictive entropy in rounds 1-20 and in the last 10 rounds, collapsed
+  vs non-collapsed. The logs have no predicted-class histogram, so class-prior drift is seen only through distinct
+  classes, entropy and logit norm.
+The output is pasted here as reported, marked exploratory.
+
+### Commands for the S2 vs S2b selection
+`python scripts/analysis/plan_cp10_hours.py --groups main:0,1,2,3,4 budget_3_6_12:0,1,2,3,4 k5:0,1,2,3,4
+--arms fedprism:fedprism_s2b --only-missing --pack --measured log/` lists the missing runs and prints one
+`submit_cp10.sh` line per group, on the group's existing device model (max 2 arms per job). `fedprism` is the S2
+config (counted as fedprism_s2), so in main and budget_3_6_12 only S2b is missing, and in k5 both S2 and S2b.
