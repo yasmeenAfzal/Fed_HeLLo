@@ -575,7 +575,11 @@ def ffm_prism(args):
             'prism_d': None if corr.mode == 'none' else {
                 'mode': corr.mode, 'beta': corr.beta, 'bytes_down_extra': corr.bytes_down,
                 'server_dir_layers': len(corr.u), 'mean_applied_layer_norm': float(np.mean(list(d_norms.values())))
-                if d_norms else None, 'control_keys': len(corr.c)},   # server-side change of the classifier head (not uploaded, not filtered)
+                if d_norms else None, 'control_keys': len(corr.c),
+                # cos(u_{t-1,l}, applied_{t,l}) per layer: how well last round's direction (used by the clients this
+                # round) matches the update applied this round (staleness of the correction; mime only)
+                'cos_prev_dir': {str(j): c for j, c in sorted(corr.last_cos.items())},
+                'mean_cos_prev_dir': float(np.mean(list(corr.last_cos.values()))) if corr.last_cos else None},   # server-side change of the classifier head (not uploaded, not filtered)
             'times_s': times, 'overhead_frac': (times['alloc'] + times['aggregate']) / max(times['round'], 1e-9),
         })
         sc = state.scores.scores()

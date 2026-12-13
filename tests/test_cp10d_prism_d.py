@@ -60,6 +60,10 @@ def test_mime_hook_norm_matched_and_off_cases():
     hook(m)
     assert torch.allclose(torch.cat([p.grad for _, p in m.named_parameters()][:2]), 1024 * exp)
     assert c.grad_hook(0, {1}) is None                          # client does not train layer 0
+    after2 = {'m.layer.0.q.lora_A.default.weight': torch.tensor([3., 0., 0.]),
+              'm.layer.0.q.lora_B.default.weight': torch.tensor([0., -4.])}
+    c.end_round(before, after2)
+    assert c.last_cos == {0: pytest.approx((9 - 16) / 25)}       # cos(u_{t-1}, applied_t)
     assert ClientCorrection('mime', 0.0).grad_hook(0, {0}) is None
     with pytest.raises(ValueError):
         ClientCorrection('mime', 1.5)
@@ -125,6 +129,8 @@ def test_engine_mime_changes_training_from_round_1(eng):
     r = eng['tiny_arm_fedprism_d_b05'][1]
     assert r[0]['prism_d']['bytes_down_extra'] == 0 and r[1]['prism_d']['bytes_down_extra'] > 0
     assert r[0]['prism_d']['server_dir_layers'] > 0
+    assert r[0]['prism_d']['mean_cos_prev_dir'] is None
+    assert all(-1.0 <= c <= 1.0 for c in r[1]['prism_d']['cos_prev_dir'].values()) and r[1]['prism_d']['cos_prev_dir']
 
 
 def test_engine_scaffold_runs_and_counts_control_upload(eng):

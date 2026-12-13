@@ -61,7 +61,7 @@ class ClientCorrection(object):
         self.c: Dict[str, torch.Tensor] = {}                  # scaffold: server control per key
         self.ci: Dict[int, Dict[str, torch.Tensor]] = {}      # scaffold: client controls
         self.bytes_down = 0
-        self.stats = []
+        self.last_cos: Dict[int, float] = {}
 
     @property
     def active(self) -> bool:
@@ -109,7 +109,9 @@ class ClientCorrection(object):
 
     # ------------------------------------------------------------------ server side
     def end_round(self, before: Dict[str, torch.Tensor], after: Dict[str, torch.Tensor]) -> dict:
-        """mime: store u_l from the applied LoRA update after - before (per layer). Returns per-layer norms."""
+        """mime: store u_l from the applied LoRA update after - before (per layer). Returns per-layer norms and, in
+        self.last_cos, cos(u_{t-1,l}, applied_{t,l}) per layer (the staleness of the direction the clients used)."""
+        self.last_cos = {}
         if self.mode != 'mime':
             return {}
         by = {}
@@ -117,10 +119,13 @@ class ClientCorrection(object):
             j = layer_of(k)
             if j is not None and k in before:
                 by.setdefault(j, {})[k] = (v.detach().cpu().float() - before[k].detach().cpu().float())
-        self.u, norms = {}, {}
+        norms = {}
+        old_u, self.u = self.u, {}
         for j, d in by.items():
             nrm = float(torch.sqrt(sum((x ** 2).sum() for x in d.values())))
             norms[j] = nrm
+            if j in old_u and nrm > 0:
+                self.last_cos[j] = float(sum((old_u[j][k] * d[k]).sum() for k in d if k in old_u[j])) / nrm
             if nrm > 0:
                 self.u[j] = {k: x / nrm for k, x in d.items()}
         return norms

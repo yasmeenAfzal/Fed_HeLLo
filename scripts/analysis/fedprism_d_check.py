@@ -1,4 +1,5 @@
-"""FedPRISM-D success check, exactly as pre-registered in docs/PRISM.md "FedPRISM-D" (2026-12-14, before any run).
+"""FedPRISM-D success check, exactly as pre-registered in docs/PRISM.md "FedPRISM-D" (2026-12-14, amended the same day
+before any run: rel_drift_trained is descriptive only, see the amendment there).
 
 Usage:
   python scripts/analysis/fedprism_d_check.py log/ --arm fedprism_d_b05 [--seeds 1 2 3] [--settings sweep_E1 sweep_E5]
@@ -7,12 +8,16 @@ Usage:
 --arm is the FedPRISM-D arm with the beta chosen by `select_cp10.py --protocol prism_d_beta` (seed 0 of sweep_E5 was
 used for that choice, so the check uses seeds 1, 2, 3). For every setting, paired by seed with fedhello (both runs
 complete, made with the 0007c flags, same device model), on the mean over the seeds:
-  C1 global_drift.one_minus_cos (drift.jsonl, mean over all rounds) is LOWER than fedhello's;
-  C2 mean_rel_drift_trained (drift.jsonl, mean over all rounds) is LOWER than fedhello's;
-  C3 no seed of the arm has an early single-class collapse (an evaluated round 1-20 with 1 predicted class, val_stats);
-  C4 val accuracy (mean of the last 10 rounds) is HIGHER than fedhello's.
-SUCCESS only if C1-C4 all hold in EVERY setting given (E = 1 and E = 5). Test accuracy is printed after the verdict
-and not used for it. The same table is printed (secondary, no verdict) against the frozen FedPRISM without -D and for
+  C1 global_drift.one_minus_cos (drift.jsonl, mean over all rounds: the applied server update vs the
+     full-participation, all-layer oracle aggregate) is LOWER than fedhello's;
+  C2 no seed of the arm has an early single-class collapse (an evaluated round 1-20 with 1 predicted class, val_stats);
+  C3 val accuracy (mean of the last 10 rounds) is HIGHER than fedhello's.
+SUCCESS only if C1-C3 all hold in EVERY setting given (E = 1 and E = 5). Test accuracy is printed after the verdict
+and not used for it.
+Descriptive only (no pass/fail): mean_rel_drift_trained and mean_rel_drift_all. BIAS: the drift oracle is the
+UNCORRECTED client, so any client-side correction raises rel_drift by construction. Also descriptive: the mean over
+rounds and layers of cos(u_{t-1}, applied_t) (rounds.jsonl prism_d.mean_cos_prev_dir), the staleness of the server
+direction the clients used. The same table is printed (secondary, no verdict) against the frozen FedPRISM without -D and for
 the SCAFFOLD ablation. Failure is reported as failure.
 """
 import argparse
@@ -29,7 +34,14 @@ def drift_means(run):
     rows = jl(Path(run['path']) / 'drift.jsonl')
     g = [r['global_drift']['one_minus_cos'] for r in rows if (r.get('global_drift') or {}).get('one_minus_cos') is not None]
     t = [r['mean_rel_drift_trained'] for r in rows if r.get('mean_rel_drift_trained') is not None]
-    return (float(np.mean(g)) if g else None), (float(np.mean(t)) if t else None)
+    a = [r['mean_rel_drift_all'] for r in rows if r.get('mean_rel_drift_all') is not None]
+    return (float(np.mean(g)) if g else None), (float(np.mean(t)) if t else None), (float(np.mean(a)) if a else None)
+
+
+def staleness(run):
+    v = [(r.get('prism_d') or {}).get('mean_cos_prev_dir') for r in run['rounds']]
+    v = [x for x in v if x is not None]
+    return float(np.mean(v)) if v else None
 
 
 def early_single_class(run, lo=1, hi=20):
@@ -43,9 +55,9 @@ def last10(run, key):
 
 
 def metrics(run):
-    g, t = drift_means(run)
-    return {'gdrift': g, 'reldrift': t, 'collapse': early_single_class(run), 'val': last10(run, 'val_acc'),
-            'test': last10(run, 'test_acc')}
+    g, t, a = drift_means(run)
+    return {'gdrift': g, 'reldrift': t, 'reldrift_all': a, 'collapse': early_single_class(run),
+            'val': last10(run, 'val_acc'), 'test': last10(run, 'test_acc'), 'stale_cos': staleness(run)}
 
 
 def check(R, arm, ref, settings, seeds, out=print, verdict=True):
@@ -67,26 +79,31 @@ def check(R, arm, ref, settings, seeds, out=print, verdict=True):
             ok_all = False
             res[s] = None
             continue
-        m = lambda i, key: float(np.mean([p[i][key] for p in pairs]))  # noqa: E731
-        try:
-            c1 = m(1, 'gdrift') < m(2, 'gdrift')
-            c2 = m(1, 'reldrift') < m(2, 'reldrift')
-        except TypeError:
-            c1 = c2 = False
-        c3 = not any(p[1]['collapse'] for p in pairs)
-        c4 = m(1, 'val') > m(2, 'val')
-        ok = c1 and c2 and c3 and c4
+        def m(i, key):
+            v = [p[i][key] for p in pairs if p[i][key] is not None]
+            return float(np.mean(v)) if len(v) == len(pairs) else None
+        c1 = m(1, 'gdrift') is not None and m(2, 'gdrift') is not None and m(1, 'gdrift') < m(2, 'gdrift')
+        c2 = not any(p[1]['collapse'] for p in pairs)
+        c3 = m(1, 'val') > m(2, 'val')
+        ok = c1 and c2 and c3
         ok_all &= ok
-        res[s] = {'C1': c1, 'C2': c2, 'C3': c3, 'C4': c4, 'ok': ok}
-        f = lambda key: f'{m(1, key):.4f} vs {m(2, key):.4f}'  # noqa: E731
-        out(f'  {s:10s} {arm} vs {ref} (seeds {[p[0] for p in pairs]}): global drift 1-cos {f("gdrift")} '
-            f'[{"ok" if c1 else "no"}]; rel drift trained {f("reldrift")} [{"ok" if c2 else "no"}]; early collapse '
-            f'{[(p[0], p[1]["collapse"][:3]) for p in pairs if p[1]["collapse"]] or "none"} [{"ok" if c3 else "no"}]; '
-            f'val last-10 {f("val")} [{"ok" if c4 else "no"}]' + (f' -> {"pass" if ok else "FAIL"}' if verdict else ''))
+        res[s] = {'C1': c1, 'C2': c2, 'C3': c3, 'ok': ok}
+
+        def f(key):
+            a, b = m(1, key), m(2, key)
+            return f'{"-" if a is None else f"{a:.4f}"} vs {"-" if b is None else f"{b:.4f}"}'
+        out(f'  {s:10s} {arm} vs {ref} (seeds {[p[0] for p in pairs]}): C1 global drift 1-cos {f("gdrift")} '
+            f'[{"ok" if c1 else "no"}]; C2 early collapse '
+            f'{[(p[0], p[1]["collapse"][:3]) for p in pairs if p[1]["collapse"]] or "none"} [{"ok" if c2 else "no"}]; '
+            f'C3 val last-10 {f("val")} [{"ok" if c3 else "no"}]' + (f' -> {"pass" if ok else "FAIL"}' if verdict else ''))
+        sc = m(1, 'stale_cos')
+        out(f'  {"":10s} descriptive (biased upwards for any corrected client, not pass/fail): rel drift trained '
+            f'{f("reldrift")}, rel drift all {f("reldrift_all")}; staleness cos(u_t-1, applied_t) '
+            + ('-' if sc is None else f'{sc:.4f}'))
         res[s]['test'] = (m(1, 'test'), m(2, 'test'))
     if verdict:
         out(f'VERDICT FedPRISM-D ({arm}) vs {ref}: {"SUCCESS" if ok_all else "NOT SUCCESSFUL"} '
-            f'(all of C1-C4 required in each of {settings})')
+            f'(all of C1-C3 required in each of {settings})')
     return ok_all, res
 
 

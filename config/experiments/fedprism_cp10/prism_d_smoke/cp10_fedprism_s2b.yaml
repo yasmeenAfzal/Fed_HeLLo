@@ -1,0 +1,4 @@
+_base_ : ['../sweep_E5/cp10_fedprism_s2b.yaml']
+# 3-round smoke run of sweep_E5 arm fedprism_s2b (FedPRISM-D, CP-10d 0017): same code path and flags, round 3. Not a result.
+round: 3
+prism_eval_test_last: 3

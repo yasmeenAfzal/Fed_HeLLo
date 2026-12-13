@@ -705,6 +705,9 @@ The output is pasted here as reported, marked exploratory.
 config (counted as fedprism_s2), so in main and budget_3_6_12 only S2b is missing, and in k5 both S2 and S2b.
 
 ## Head regime: aggregate_head = true for all arms (plan, pre-registered 2026-12-14, patch 0015; nothing run)
+**Status (2026-12-14): DEFERRED** by Yasmeen's E3 judgment below ("E3 judgment and head regime"); no submission is
+prepared. The plan stays unchanged for a possible later robustness check of all methods, after the S2 / S2b selection
+is final.
 **Trigger.** These runs are made only if Yasmeen judges, from the exploratory E3 output (head_change_norm, logit
 norm and entropy of collapsed vs non-collapsed runs), that the frozen random head (bug 4.8) is implicated in the
 early collapses. That judgment is written here, with the E3 lines it rests on, before any run below is submitted.
@@ -770,7 +773,8 @@ differs only in prism_stage2 (checked). The base is the winner of `select_cp10.p
 matching protocol is used: `--protocol prism_d_beta` (S2) or `--protocol prism_d_beta_s2b` (S2b). No file is edited
 after the selection.
 
-**Success (pre-registered).** Arm = FedPRISM-D with the chosen beta; settings sweep_E1 and sweep_E5; seeds 1, 2, 3
+**Success (pre-registered; AMENDED before any run, see "FedPRISM-D amendment" below - the amended criterion is the
+one that counts).** Arm = FedPRISM-D with the chosen beta; settings sweep_E1 and sweep_E5; seeds 1, 2, 3
 (seed 0 chose beta); paired by seed with fedhello on the same device model; means over the seeds. SUCCESS only if,
 at BOTH E = 1 and E = 5: C1 global_drift 1 - cos (mean over rounds) lower than fedhello; C2 mean rel_drift_trained
 lower than fedhello; C3 no early single-class collapse (no evaluated round 1-20 with one predicted class) in any
@@ -808,3 +812,35 @@ are exploratory as well. Nothing is chosen from them.
    that fallback. Not a confirmatory result; the S2 vs S2b selection (validation only) decides.
 Status: the s2b_k5 selection runs were submitted by Yasmeen (15 jobs); the choice is made with
 `select_cp10.py --protocol s2b_k5` once they finish.
+
+
+## E3 judgment and head regime (2026-12-14, recorded before anything runs)
+Yasmeen's judgment, verbatim: "E3 does NOT implicate the frozen head in the differences between arms: the head never
+moved in any run of any arm, so it is a shared condition. The headagg regime is DEFERRED - not part of the current
+claims; it may be run later as a robustness check for all methods, only after the S2/S2b selection is final, with its
+plan unchanged." No submission is prepared for it.
+
+## FedPRISM-D amendment (2026-12-14, patch 0017; before any FedPRISM-D run)
+**Reason.** The drift oracle (0008 A) is the UNCORRECTED client. Any client-side correction moves the client away from
+its own uncorrected oracle, so rel_drift_trained (and rel_drift_all) rise by construction; they cannot measure whether
+the correction helps. global_drift compares the update the server applied with the full-participation, all-layer
+oracle aggregate, which does not have this built-in bias towards the uncorrected client.
+**Amended success criterion (replaces C1-C4 above).** FedPRISM-D with the chosen beta vs fedhello, at E = 1
+(sweep_E1) AND E = 5 (sweep_E5), seeds 1-3, paired by seed on the same device model, means over the seeds:
+- C1 lower global_drift (1 - cos, mean over rounds);
+- C2 no single-class collapse in rounds 1-20 in any seed;
+- C3 higher val accuracy (last-10 mean).
+SUCCESS only if C1-C3 hold at both E. Test accuracy is reported after the verdict.
+**Descriptive only, with the bias stated:** rel_drift_trained of every arm and FedHera's rel_drift_all; never pass/fail.
+**Staleness measured:** every FedPRISM-D run logs cos(u_{t-1,l}, applied_{t,l}) per layer and its mean
+(rounds.jsonl prism_d.cos_prev_dir / mean_cos_prev_dir): how well the direction the clients used matches the update
+applied in the same round. `fedprism_d_check.py` prints its mean.
+**Unchanged:** beta grid {0, 0.25, 0.5, 0.75, 0.9} at E = 5, seed 0, validation only, ties to the smaller beta
+(beta = 0 lets the selection switch the correction off if the server direction is stale). Nothing runs until the
+S2 / S2b selection is final.
+**3-round smoke setting.** `prism_d_smoke`: each arm is its sweep_E5 arm with round 3 (and test in the last 3 rounds):
+fedhello, fedprism, fedprism_s2b, fedprism_d_b05, fedprism_s2b_d_b05, fedprism_scaffold, fedprism_s2b_scaffold.
+CPU check: `tests/test_prism_d_smoke.py` (config identity for all arms; 3 rounds of two arms through main.py on the
+tiny offline setup). GPU smoke on Aoraki (not prepared as a submission; the command when wanted):
+`GPU=L40S SETTING=prism_d_smoke SEED=0 PACK=1 TIME=01:00:00 ARMS=fedprism_d_b05:fedprism_s2b_d_b05:fedprism_scaffold:fedprism_s2b_scaffold scripts/sbatch/submit_cp10.sh`
+(drift doubles memory: check with cp10_memcheck before packing).

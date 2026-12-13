@@ -174,10 +174,19 @@ def test_fedprism_d_check_verdict(tmp_path):
         for k in (1, 2, 3):
             add(s, 'fedhello', k, [0.40] * 12, 0.5, 1.0)
             add(s, 'fedprism_d_b05', k, [0.45] * 12, 0.4, 0.9, collapse=(s == 'sweep_E5' and k == 2))
+    # a higher rel drift must not fail the check (amended criterion): E1 seed runs above use 0.9 < 1.0 anyway; add a
+    # setting where rel drift is higher and everything else passes
+    for k in (1, 2, 3):
+        add('sweep_E3', 'fedhello', k, [0.40] * 12, 0.5, 1.0)
+        add('sweep_E3', 'fedprism_d_b05', k, [0.45] * 12, 0.4, 1.5)
     R = load_runs([tmp_path / 'log'], verbose=False)
     msgs = []
     ok, res = check(R, 'fedprism_d_b05', 'fedhello', ['sweep_E1', 'sweep_E5'], [1, 2, 3], out=msgs.append)
-    assert res['sweep_E1']['ok'] and not res['sweep_E5']['C3'] and not ok
+    assert res['sweep_E1']['ok'] and not res['sweep_E5']['C2'] and not ok
+    assert set(res['sweep_E1']) >= {'C1', 'C2', 'C3'} and 'C4' not in res['sweep_E1']   # rel drift: descriptive only
+    assert any('descriptive' in m and 'rel drift trained 0.9000 vs 1.0000' in m for m in msgs)
     assert 'NOT SUCCESSFUL' in msgs[-1]
     ok1, _ = check(R, 'fedprism_d_b05', 'fedhello', ['sweep_E1'], [1, 2, 3], out=msgs.append)
     assert ok1
+    ok3, _ = check(R, 'fedprism_d_b05', 'fedhello', ['sweep_E3'], [1, 2, 3], out=msgs.append)
+    assert ok3
