@@ -1,0 +1,14 @@
+_base_ : ['./setting.yaml']
+# Rung B: the fedprism engine on its equivalence path (CP-8: reproduces the original engine), every-round test.
+method: fedprism
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform
+prism_schedule: global
+server_momentum: 0.0
+fix_lr_decay: false
+fix_freeze_match: false
+prism_val_holdout: 0
+prism_eval_schedule: every
+prism_eval_isolate_rng: false

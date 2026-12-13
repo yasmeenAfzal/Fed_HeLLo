@@ -1,0 +1,5 @@
+_base_ : ['./cp10_paper_d_freezefix.yaml']
+# Rung E: + 5,000-image validation hold-out and RNG-isolated evaluation = our Fed-HeLLo protocol (test every round).
+prism_val_holdout: 5000
+prism_eval_isolate_rng: true
+prism_eval_stats: true

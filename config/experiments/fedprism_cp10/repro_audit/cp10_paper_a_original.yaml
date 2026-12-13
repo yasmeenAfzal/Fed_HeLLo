@@ -1,0 +1,3 @@
+_base_ : ['./setting.yaml']
+# Rung A: the original Fed-HeLLo engine, unchanged (its reported score is the best test accuracy over rounds).
+method: ffm_fedavg_depthffm_fim

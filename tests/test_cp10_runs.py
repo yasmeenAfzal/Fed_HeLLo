@@ -150,7 +150,7 @@ def test_submit_cp10_dry_run_pins_model_and_refuses_mix(tmp_path):
     p = sub('L40')
     assert p.returncode == 0, p.stdout + p.stderr
     lines = [x for x in p.stdout.splitlines() if x.startswith('sbatch')]
-    assert len(lines) == 2 and all('--nodelist=aoraki18' in x and 'GPU_TYPE=L40,' in x for x in lines)
+    assert len(lines) == 2 and all('--constraint=l40 ' in x and 'GPU_TYPE=L40,' in x for x in lines)
     assert 'ARMS=a:b,' in lines[0] and 'ARMS=c,' in lines[1]
     p = sub('L40S')
     assert p.returncode == 3 and 'refusing' in p.stdout

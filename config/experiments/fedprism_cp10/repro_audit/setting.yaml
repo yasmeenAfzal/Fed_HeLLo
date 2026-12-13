@@ -1,0 +1,7 @@
+# CP-10d 0011 reproduction audit (diagnostic, never a result for the method comparison). The Fed-HeLLo paper's
+# CIFAR-100 protocol as in its own config (ViT-base, LoRA r 16, 100 clients, 10 per round, 1 local epoch,
+# pathological 10 classes per client with Dirichlet(1.0) quantity skew, bone prior + FIM at round 50), with the
+# paper's 500 rounds and RoC 6:3:1 (budgets 6/9/12 layers). The five arms add our protocol changes one at a time.
+_base_ : ['../../cifar100_vit_lora/depthffm_fim/image_cifar100_vit_fedavg_depthffm_fim-6_9_12-bone_noniid-pat_10_dir-noprior-s50-e50.yaml']
+round: 500
+heterogeneous_group: [6/10, 3/10, 1/10]

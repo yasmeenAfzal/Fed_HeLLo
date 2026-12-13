@@ -1,0 +1,3 @@
+_base_ : ['./cp10_paper_b_engine.yaml']
+# Rung C: + private client schedule (FedPRISM generator), as in every CP-10 arm.
+prism_schedule: private

@@ -460,3 +460,103 @@ the claim at this n; it is not reported as evidence of no effect.
   they served the selection and are not part of the claims above.
 - Then k5 (seeds 0-4) and r500 (seeds 0-2), arms fedprism (S2), fedprism_nokalman, fedhello, fedavgm m05 / m09, each
   group on one model, about half on RTX PRO 6000. Planned after the baselines are in.
+
+## CP-10d FINAL, 5 seeds (2026-12-13) and patch 0011
+Source: Yasmeen's results log of 2026-12-13 (output of `compare_cp10.py` / `significance.py` in her repo root).
+All numbers below are as reported there; none was computed in this patch.
+
+### Primary claim (FedPRISM := S2), seeds 0-4, pre-registered bar (margin >= 1.0 point, p_holm < 0.05, CI > 0)
+
+| comparison | main (n = 5) | budget_3_6_12 (n = 5) |
+|---|---|---|
+| S2 - Fed-HeLLo | +4.84 +- 2.97 points, p_holm 0.022, Wilcoxon 0.031, CI [+2.95, +7.48]: **SIGNIFICANT** | -5.42 +- 16.3, CI [-19.5, +4.8]: NOT SIGNIFICANT |
+| S2 - fedprism_nokalman (secondary ii) | +2.13 +- 0.92, p_holm 0.006: SIGNIFICANT | -5.52 +- 12.7: NOT SIGNIFICANT |
+| S2 - FedAvgM m05 (secondary iii) | +3.40 +- 1.56, p_holm 0.008: SIGNIFICANT | -6.62 +- 12.5: NOT SIGNIFICANT |
+| S2 - FedAvgM m09 (secondary iii) | +13.1 (n = 4): NOT SIGNIFICANT | +11.5: NOT SIGNIFICANT |
+
+- Absolute test accuracy, main (last-10 mean, n = 5): S2 0.539 +- 0.034, no-Kalman 0.520, Fed-HeLLo 0.490, m05 0.504.
+- **Holm caveat.** The main p_holm above was computed with the 2 settings that have results so far. The bar
+  pre-registers Holm across 4 settings (main, budget_3_6_12, k5, r500); with 4, main's p_holm may rise to about
+  0.044 (her estimate). The verdict that counts is the one after k5 and r500 are in; it is not reported as final
+  before then.
+- Device model per group: main s0 L40, s1 and s3 RTX PRO 6000, s2 and s4 L40S; budget_3_6_12 s0 and s4 L40S,
+  s1-s3 RTX PRO 6000.
+- **Budget weak spot triggered** (rule 6: mean paired difference below 0, and NOT SIGNIFICANT while main is
+  SIGNIFICANT). Reported: S2 is unstable in budget_3_6_12; in seed 4 it ends about 28 points below no-Kalman of the
+  same job; the S2 gate is open in 80% of layer-rounds in budget vs 92% in main. Allowed follow-up: diagnosis from
+  existing logs only (below).
+
+### Budget diagnosis (pre-registered 2026-12-13, before `diagnose_budget.py` is run on the real logs)
+`python scripts/analysis/diagnose_budget.py log/ --setting budget_3_6_12 --seeds 3 4 --reference-setting main`
+reads eval.jsonl, rounds.jsonl and layers.jsonl of the existing runs. Questions, fixed now:
+- D1 gate flapping: switches open <-> closed per layer; ||applied|| / ||A|| on the round after a switch vs others.
+  Hypothesis: when the gate reopens, the Kalman state (built while S1 was applied) releases a large step.
+- D2 S1 over-shrinkage: S1 factor on closed-gate layer-rounds, and the fraction where it is 0.
+- D3 few contributors: fraction of layer-rounds with C < 2 (budget allocations give the deep layers few clients;
+  then there is no same-round variance and the gate sees fewer cosines).
+- D4 instability: train loss, val accuracy, distinct predicted classes and max logit norm in a window around the
+  first round where S2 val is more than 5 points below the best other arm of the group for 5 evaluated rounds
+  (descriptive threshold, not a test).
+- D5 group effect: whether the other arms of the same job drop in the same rounds (a shared-run effect rather than
+  an S2 effect).
+The same numbers are printed for main (reference). The output is pasted here as reported. Rules: no fix is chosen
+from this diagnosis on test; any change to the method must apply to all settings, be chosen on validation with the
+selection protocol, and be re-run in ALL settings; no budget-only flag. Until then budget_3_6_12 is reported as
+NOT SIGNIFICANT, with the negative mean.
+
+### k5 (seeds 0-4) and r500 (seeds 0-2)
+- Arms: fedprism (S2 config), fedprism_nokalman, fedhello, fedhello_fedavgm_m05, fedhello_fedavgm_m09. Same 0007c
+  flags and hold-out as main (both settings inherit main's setting.yaml).
+- One device model per group, alternating RTX PRO 6000 / L40S in planner order: k5 s0 RTX6000, s1 L40S, s2 RTX6000,
+  s3 L40S, s4 RTX6000; r500 s0 L40S, s1 RTX6000, s2 L40S. Packed 2 + 2 + 1 (3 jobs per group). TIME from the
+  planner's measured packed times (r500 runs 500 rounds, about 5x main).
+- Power: the table from `significance.py log/ --power-only` (main and budget_3_6_12, now 5 seeds) is pasted here
+  before the k5 jobs are submitted; the seed counts above stay fixed unless a change is written here first, with
+  its reason, from that table only.
+
+### Reproduction audit: why our Fed-HeLLo is about 6 points below the paper
+Target (Fed-HeLLo paper, TNNLS 2025, Table II; CIFAR-100, ViT-base, 100 clients, 10 per round, 500 rounds,
+1 local epoch, rank 16; as transcribed in Yasmeen's log):
+
+| RoC | IID | 20/1.0 | 10/1.0 | avg |
+|---|---|---|---|---|
+| 6:3:1 | 86.50 | 82.57 | 78.49 | 82.52 |
+| 1:1:1 | 87.11 | 84.64 | 79.76 | 83.84 |
+
+FedRA at 6:3:1: 86.19 / 81.08 / 74.77 / 80.68. Our r500 seed 0 (pre-0010 code): Fed-HeLLo 72.59, FedPRISM v1 75.27,
+i.e. about 5.9 points below 78.49.
+
+Protocol differences found in the code (each is a candidate; none is measured yet):
+1. **Metric.** The original `main.py` reports `best_result` = best_test_acc, the maximum test accuracy over all
+   rounds (test evaluated every round). Our endpoint is the mean of the last 10 evaluated rounds, with sparse
+   evaluation. A max over 500 noisy evaluations is biased upward relative to a last-10 mean. Our endpoint stays
+   the pre-registered one; for comparison with the paper both are reported.
+2. **Hold-out.** Our runs take 5,000 training images as a validation hold-out: 45k training images, and the
+   class-wise partition is drawn on a different set.
+3. **Freeze fix.** `fix_freeze_match true` changes which parameters Fed-HeLLo trains; the original code has the
+   substring-match freeze behaviour.
+4. **Private schedule** (prism_schedule private) vs the original global schedule.
+5. **Sparse evaluation and RNG isolation** (0007c) change the random stream relative to the original.
+6. Partition: the paper's "10/1.0" matches the original config pat_10 with dir_par_beta 1 (ClassWisePartitioner,
+   RandomState(2)); no difference found.
+To confirm from the paper text (not from memory): which Table II row and allocation variant gives 78.49, and that
+the reported score is the best accuracy over rounds.
+
+Audit ladder, setting `repro_audit` (the paper's own config, round 500, RoC 6:3:1 = heterogeneous_group
+[6/10, 3/10, 1/10]), seed 0, all on one device model (L40S), each step adding one of our changes:
+- A `paper_a_original`: original Fed-HeLLo method (ffm_fedavg_depthffm_fim), unchanged;
+- B `paper_b_engine`: our engine on its equivalence path (Fed-HeLLo allocation, eq3, no Kalman, global schedule,
+  fixes off, no hold-out, test every round, no RNG isolation);
+- C `paper_c_private`: B + private schedule;
+- D `paper_d_freezefix`: C + fix_freeze_match;
+- E `paper_e_holdout`: D + 5,000-image hold-out, RNG isolation and eval stats.
+`python scripts/analysis/repro_audit.py log/` reports best, last-10, final accuracy and the number of evaluations
+for each; `--settings r500 repro_audit` adds the existing r500 runs (best vs last-10 can be read off right away).
+A is the reproduction check: only if A is near 78.49 by the paper's metric is the code reproduction confirmed. The
+paper-protocol claim (500 rounds, IID / 20/1.0 / 10/1.0 at RoC 6:3:1 and 1:1:1) requires the CI lower bound to
+exceed the published value + 1.0 and is planned after the audit.
+
+### GPU pinning by node feature (0011)
+Per Yasmeen's inventory, partition aoraki_gpu_L40 holds NVIDIA L40 (aoraki18/19, feature l40) and L40S
+(aoraki31-33, feature l40s). `aoraki_gpu_nodes.conf` now pins L40 with `--constraint=l40` and L40S with
+`--constraint=l40s` instead of node lists; RTX6000 is not pinned. The in-job model check (exit 5 on mismatch) stays.
