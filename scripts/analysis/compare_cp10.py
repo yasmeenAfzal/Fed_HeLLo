@@ -19,9 +19,9 @@ import argparse
 import statistics
 from collections import defaultdict
 
-from cp10_runs import load_runs, gpu_model
+from cp10_runs import FEDPRISM, gpu_model, load_runs
 
-ARM_ORDER = ['fedprism', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055',
+ARM_ORDER = ['fedprism_s2', 'fedprism_kalman_v1', 'fedprism_s1', 'fedprism_nokalman', 'fedprism_nokalman_step055',
              'fedhello', 'fedhello_step055', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedhello_fedavgm']
 SETTINGS = ['main', 'budget_3_6_12', 'k5', 'r500']
 PAIRED_KEYS = ['fix_freeze_match', 'fix_lr_decay', 'prism_schedule', 'prism_val_holdout', 'prism_eval_isolate_rng']
@@ -141,9 +141,13 @@ def main():
                         out.append(f's{k}: {hit if hit else ">" + str(len(series))} (target {target:.4f})')
                 if out:
                     print(f'  {x:26s} ' + '  '.join(out))
+        print(f'  (FedPRISM = {FEDPRISM}; runs of cp10_fedprism.yaml before CP-10d 0010 are fedprism_kalman_v1)')
         print('== sources')
         for (x, k), r in sorted(R.items(), key=lambda z: (z[0][1], z[0][0])):
             print(f'  seed {k} {x}: job {r["job"]}, {r["gpu"]}: {r["path"]}')
+    import significance as sig   # pre-registered bar (docs/PRISM.md); scripts/analysis/significance.py
+    sig.report(by_setting)
+    sig.power_report(by_setting)
 
 
 if __name__ == '__main__':

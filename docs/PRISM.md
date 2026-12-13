@@ -308,8 +308,8 @@ Plots and table: `python scripts/analysis/plot_drift.py log/ --out drift_plots/`
 ### B. Local-epoch sweep (pre-registered, configs only)
 Settings `sweep_E1`, `sweep_E3`, `sweep_E5`, `sweep_E7`: the main setting with tau = E and drift metrics on; seed 0.
 Stress variant `sweep_E<k>_lr2x`: the same with local_lr 0.02 (2 x the main 0.01), fixed now, identical for every
-arm. Arms: fedhello, the FedPRISM variant chosen by select_cp10.py, fedprism_nokalman (all candidate arm files are
-present so the chosen one needs no new file). 100 rounds, the 0007c evaluation flags.
+arm. Arms: fedhello, fedprism (= S2 from CP-10d 0010, chosen by select_cp10.py), fedprism_nokalman (all candidate arm
+files are present, including fedprism_kalman_v1). 100 rounds, the 0007c evaluation flags.
 Questions: (1) does global_drift grow with E, and faster for fedhello than for FedPRISM? (2) how much of the global
 drift is aggregation error (agg_err) versus client drift (rel_drift_all)? (3) does the ordering of arms by val
 accuracy change with E? Reported per E, seed 0 only, so no effect size is claimed from the sweep.
@@ -353,3 +353,110 @@ pairing check. From this patch:
 - CP-1 goldens: the GPU golden's device is recorded in `tests/golden/fedhello_bone_gpu.json` (meta.gpu_name);
   `scripts/sbatch/golden_model.sh` prints its model, step3_equivalence.sbatch pins to it by default, and
   test_regression.py now fails when the device model differs from the golden's.
+
+## CP-10d selection result (2026-12-13) and frozen method (patch 0010)
+Source: `select_cp10d.txt` (output of `scripts/analysis/select_cp10.py log/` in Yasmeen's repo root), numbers as
+reported by Yasmeen. Pre-registered protocol above; choice on the validation hold-out only.
+- **CHOSEN: fedprism_s2**, pooled val 0.4704 (mean over main and budget_3_6_12, seeds 0-2, last 10 rounds).
+- fedprism_kalman_v1 had the highest pooled val, 0.4718, but collapsed twice (single predicted class: main seed 0
+  round 3, budget_3_6_12 seed 1 round 4) and is excluded by the no-collapse rule.
+- Test accuracy, reported after the choice (mean of the last 10 rounds, n = 3 seeds):
+
+| setting | kalman_v1 | S2 | nokalman | nokalman_step055 | S1 |
+|---|---|---|---|---|---|
+| main | 0.540 | 0.537 +- 0.021 | 0.515 | 0.424 | 0.212 |
+| budget_3_6_12 | 0.404 | 0.402 +- 0.017 | 0.402 | 0.370 | 0.146 |
+
+- Device model per (setting, seed) group: main s0 NVIDIA L40 (aoraki18), s1 RTX PRO 6000, s2 L40S; budget_3_6_12
+  s0 L40S, s1 and s2 RTX PRO 6000. All arms of a group on one model (main s0 step055 re-run on aoraki18).
+- S2 and kalman_v1 differ by 0.003 (main) and 0.002 (budget) in test accuracy; no claim is made that S2 is more
+  accurate than v1. What S2 adds over v1 in these runs is the absence of collapses.
+
+### Correction of the earlier interpretation (CP-10d findings, written before these runs)
+1. **Not a step-size artefact.** The step-matched control (no Kalman, server_step 0.55) is much worse than the
+   Kalman arms (main 0.424 vs 0.540 / 0.537; budget 0.370 vs 0.404 / 0.402) and worse than no-Kalman. The temporal
+   stage's gain is therefore not explained by the smaller effective step; the earlier statement "its benefit may be
+   explained by the effective step size alone" is refuted.
+2. **The temporal premise was misread.** The earlier text said "consecutive updates are almost orthogonal, so the
+   random-walk premise does not hold". That reading was wrong. If each round's aggregate is A_t = mu + e_t with
+   noise much larger than the signal (||e_t|| >> ||mu||), then cos(A_t, A_t-1) is about ||mu||^2 / (||mu||^2 +
+   sigma^2): small but positive, which is what was measured (median 0.01 to 0.07). Near-orthogonal consecutive
+   updates are what noise-dominated estimates look like, and averaging over rounds is exactly what helps then.
+3. **S1 failure supports low single-round SNR.** S1 shrinks each round towards 0 by max(0, 1 - v/||A||^2) using only
+   that round; with a low per-round signal-to-noise ratio the factor is small and training slows (prediction P3
+   came true): main 0.212, budget 0.146. S2 keeps temporal averaging where the correlation is detectable and
+   avoided v1's collapses in these 6 groups.
+4. **The old budget result did not reproduce.** CP-10b's budget_3_6_12 FedPRISM - Fed-HeLLo = -0.170 (seed 0,
+   0.2573) came from one pre-0007c seed. Over 3 seeds the Kalman arms reach 0.404 (v1) and 0.402 (S2), equal to
+   no-Kalman (0.402). The Fed-HeLLo comparison in budget_3_6_12 waits for the paired baseline re-runs.
+5. Prediction P2 (S2 gate open in < 10% of layer-rounds): S2 scored 0.537 where S1 alone scored 0.212, so the gate
+   cannot have been closed in most layer-rounds; P2 is very likely refuted. The measured fractions are produced by
+   `python scripts/analysis/s2_stats.py log/` (gate open per setting, rounds 1-20 vs 21+, Kalman gain K
+   mean / median / 10th / 90th percentile, S1 factor) and are to be pasted here; no number is filled in before then.
+
+### Spec revision (0010): FedPRISM := S2
+- `cp10_fedprism.yaml` in main, budget_3_6_12, k5, r500 and the sweep settings is now S2 (prism_kalman true,
+  prism_stage2 s2). The previous content is kept as `cp10_fedprism_kalman_v1.yaml`.
+- Ablations kept: fedprism_kalman_v1, fedprism_nokalman, fedprism_nokalman_step055, fedprism_s1.
+- No log is renamed. The analysis names a run by its own flags (`cp10_runs.canonical_arm`): runs of
+  cp10_fedprism.yaml made before 0010 count as fedprism_kalman_v1, runs made after it as fedprism_s2.
+  `compare_cp10.py` and `select_cp10.py` use these names; FedPRISM in tables = fedprism_s2.
+
+### Significance bar (pre-registered 2026-12-13, before any paired baseline re-run result exists)
+Implemented in `scripts/analysis/significance.py` (also printed at the end of `compare_cp10.py`); unit-tested on
+synthetic data with known answers (`tests/test_significance.py`).
+
+**1. Seeds, fixed in advance.** main, budget_3_6_12 and k5: seeds 0-4 (5 seeds). r500: seeds 0-2 (cost). No
+optional stopping: seeds are never added after seeing results to reach significance. A change of plan is written
+here, with its reason, before the runs it affects.
+
+**2. Primary claim, per setting: FedPRISM (S2) vs Fed-HeLLo.** Paired by (setting, seed); a pair enters only if both
+runs are complete, made with the 0007c flags, and ran on the same device model (one model per group). Endpoint:
+test accuracy, mean of the last 10 rounds. SIGNIFICANT only if ALL hold:
+- a) mean paired margin >= 1.0 point (0.010);
+- b) one-sided paired t-test p < 0.05 after Holm correction across the primary settings (main, budget_3_6_12, k5,
+  r500);
+- c) the bootstrap 95% CI of the mean paired margin (percentile, 10,000 resamples, fixed generator seed 0) has a
+  lower bound > 0.
+The one-sided Wilcoxon signed-rank p is reported with every test. Note: with 5 pairs its smallest possible value is
+1/32 = 0.031 (with 3 pairs, 0.125), so it is a check of direction, not a gate. Every setting is reported, including
+those where the claim is not significant.
+
+**3. Secondary claims, each labelled as secondary,** with the same margin, t-test (Holm across the four settings
+within the claim) and CI rules:
+- (i) pooled across settings: paired test over all (setting, seed) pairs (verdict); a DerSimonian-Laird
+  random-effects estimate over settings is reported for information;
+- (ii) FedPRISM vs fedprism_nokalman (value of the temporal stage);
+- (iii) FedPRISM vs FedAvgM m05 and vs m09;
+- (iv) FedPRISM vs FedHera and Fed-PLoRA, when those runs exist.
+
+**4. Power.** `python scripts/analysis/significance.py log/ --power-only` computes, per setting and comparison,
+the SD of the MEASURED paired differences and the smallest margin detectable with 80% power by the one-sided paired
+t-test at 5 seeds (at alpha 0.05 and at the Holm first-step alpha 0.0125), and the number of seeds that would make
+that margin <= 0.010. Available now: S2 vs its ablations from the CP-10d groups (seeds 0-2); S2 vs Fed-HeLLo after
+the baseline re-runs. The table is pasted here when it exists. Whether a setting needs more than its fixed seeds is
+decided ONCE, from this table, before that setting's runs, and written here; never after its results.
+(For orientation only, not a measurement: at 5 seeds the detectable margin is about 1.36 x the SD of the paired
+differences at alpha 0.05 and 2.05 x at alpha 0.0125, from the noncentral t distribution.)
+
+**5. Choices.** Validation is still the only basis for any method choice; test is reported only. No hyperparameter
+change may be made to clear the bar. A setting that fails is reported as failing.
+
+**6. Budget weak spot.** budget_3_6_12 is a weak spot for FedPRISM if the mean paired difference S2 - Fed-HeLLo over
+its seeds is below 0, or if its primary verdict is NOT SIGNIFICANT while main's is SIGNIFICANT. Allowed follow-up:
+diagnosis from the existing logs only. Any change to the method must apply to all settings, be chosen on
+validation with the selection protocol, and be re-run in all settings; no budget-specific setting or flag.
+
+**What the n supports.** At 5 seeds the per-setting t-test has 4 degrees of freedom; only margins that are large
+relative to the seed-to-seed spread of the paired differences pass. NOT SIGNIFICANT means the data do not support
+the claim at this n; it is not reported as evidence of no effect.
+
+### Baselines and next settings (0010)
+- Baseline re-runs (most urgent): fedhello, fedhello_fedavgm_m05, fedhello_fedavgm_m09 in the 6 selection groups
+  (main and budget_3_6_12, seeds 0-2), each on its group's device model, 2 arms per job; the existing post-0007c
+  fedprism_* runs are reused. Seeds 3 and 4 (fixed above) are new groups with fedprism_s2, fedprism_nokalman,
+  fedhello, fedavgm m05 and m09; device models main s3 RTX6000, s4 L40S, budget_3_6_12 s3 RTX6000, s4 L40S
+  (5 of the 10 main/budget groups on RTX PRO 6000). The other ablations (kalman_v1, step055, S1) stay at seeds 0-2:
+  they served the selection and are not part of the claims above.
+- Then k5 (seeds 0-4) and r500 (seeds 0-2), arms fedprism (S2), fedprism_nokalman, fedhello, fedavgm m05 / m09, each
+  group on one model, about half on RTX PRO 6000. Planned after the baselines are in.

@@ -22,6 +22,24 @@ from pathlib import Path
 _RUN_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d/prism[^/]*$')
 
 
+FEDPRISM = 'fedprism_s2'   # CP-10d (0010): FedPRISM is frozen as S2; the analysis shows it under this name
+
+
+def canonical_arm(path_arm, man):
+    """Arm name from the run's own flags, so the config name `fedprism` can change meaning without renaming logs:
+    runs of `cp10_fedprism.yaml` made before CP-10d 0010 are the Kalman v1 stage ('fedprism_kalman_v1'); from 0010
+    on, `cp10_fedprism.yaml` is S2 and its runs are counted as 'fedprism_s2'. Other arm names are unchanged."""
+    if path_arm not in ('fedprism', 'fedprism_kalman_v1'):
+        return path_arm
+    p = man.get('prism', {}) or {}
+    st = p.get('prism_stage2')
+    if st in ('s1', 's2'):
+        return 'fedprism_' + st
+    if p.get('prism_kalman') is False:
+        return 'fedprism_nokalman'
+    return 'fedprism_kalman_v1'
+
+
 def gpu_model(name):
     """Exact device model from the CUDA device name: 'L40S', 'L40', 'RTX6000' (RTX PRO 6000 Blackwell), else the
     name itself ('?' for none). L40S is tested before L40: the partition aoraki_gpu_L40 holds both models."""
@@ -96,7 +114,9 @@ def describe(run_dir):
     setting = (m.group(1) or 'main_noholdout').split('/')[-1]
     if setting.startswith('_'):
         return None
-    arm = m.group(2)
+    arm = canonical_arm(m.group(2), man)
+    if arm != m.group(2):
+        notes.append(f'config cp10_{m.group(2)}.yaml counted as {arm} (from its flags)')
     seed = conf.get('seed')
     if seed is None:
         ms = re.search(r'_seed(\d+)', str(run_dir))

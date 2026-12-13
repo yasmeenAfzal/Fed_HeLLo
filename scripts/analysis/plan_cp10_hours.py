@@ -28,7 +28,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cp10_runs import is_paired, load_runs  # noqa: E402
+from cp10_runs import FEDPRISM, is_paired, load_runs  # noqa: E402
 
 PER_ARM_GB = 18.5
 CONF = Path(__file__).resolve().parents[1] / 'sbatch' / 'aoraki_gpu_nodes.conf'
@@ -88,7 +88,7 @@ def plan(runs, groups, arms, pack, models, conf, only_missing=False, out=print):
         if only_missing:
             todo = []
             for x in arms:
-                r = runs.get((s, x, k))
+                r = runs.get((s, FEDPRISM if x == 'fedprism' else x, k))   # config fedprism = S2 since 0010
                 why = 'missing' if r is None else 'NOT PAIRED' if not is_paired(r) else \
                     'incomplete' if not r['complete'] else None
                 if why:

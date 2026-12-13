@@ -7,7 +7,7 @@ Usage:
   python scripts/analysis/select_cp10.py log/ --rounds 100 --seeds 0 1 2
 
 Rules (do not change after the runs have started):
-  candidates  fedprism (= fedprism_kalman_v1), fedprism_s1, fedprism_s2, fedprism_nokalman, fedprism_nokalman_step055
+  candidates  fedprism_kalman_v1 (runs of cp10_fedprism.yaml made before 0010), fedprism_s1, fedprism_s2, fedprism_nokalman, fedprism_nokalman_step055
   settings    main, budget_3_6_12;  seeds 0, 1, 2;  every run complete (>= --rounds rounds)
   score       pooled mean over the 6 (setting, seed) runs of the mean val accuracy of the last 10 rounds
   eligible    no collapse: no evaluation round > 2 (0-based round index) with val_stats.n_classes_pred == 1
@@ -25,8 +25,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cp10_runs import load_runs  # noqa: E402
 
-CANDIDATES = ['fedprism', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055']
-SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2', 'fedprism']
+CANDIDATES = ['fedprism_kalman_v1', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055']
+SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2', 'fedprism_kalman_v1']
 SETTINGS = ['main', 'budget_3_6_12']
 TIE = 0.001
 COLLAPSE_AFTER = 2

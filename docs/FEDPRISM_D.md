@@ -20,6 +20,9 @@ consecutive aggregated updates are almost orthogonal: the median cos(z_t, z_t-1)
 past updates would therefore point in a stale, nearly orthogonal direction; that is the same component that the
 Kalman stage injected and that is suspected of doing nothing useful. So m_l is NOT a momentum of past updates.
 
+(CP-10d 0010: the chosen variant is S2, so step 2 below uses S1 shrinkage where the S2 gate is closed and the
+unshrunk G_l where it is open.)
+
 Definition (pre-registered): m_l is a current-round estimate of the mean full-batch gradient at the round's start
 point x_t, built with the estimator chosen in section 3 (select_cp10.py):
 1. Phase 1 (start of round t): each selected client i computes its full-batch LoRA gradient c_il = grad f_i(x_t)

@@ -47,7 +47,7 @@ KMIN_DEFAULT = 0.2
 def find(paths, seed, settings):
     runs = {}
     for (setting, arm, k), r in load_runs(paths).items():
-        if k == seed and setting in settings and arm in ('fedprism', 'fedprism_nokalman'):
+        if k == seed and setting in settings and arm in ('fedprism_kalman_v1', 'fedprism_nokalman'):
             r['layers'] = jl(r['path'] / 'layers.jsonl')
             runs[(setting, arm)] = r
     return runs
@@ -141,11 +141,11 @@ def main():
     ap.add_argument('--kmin', type=float, default=KMIN_DEFAULT)
     a = ap.parse_args()
     runs = find(a.roots, a.seed, {a.target, a.reference})
-    need = [(s, arm) for s in (a.target, a.reference) for arm in ('fedprism', 'fedprism_nokalman')]
+    need = [(s, arm) for s in (a.target, a.reference) for arm in ('fedprism_kalman_v1', 'fedprism_nokalman')]
     for k in need:
         print(f'{"found " if k in runs else "MISSING"} {k[0]:14s} {k[1]:18s} '
               f'{runs[k]["path"] if k in runs else ""}')
-    if (a.target, 'fedprism') not in runs:
+    if (a.target, 'fedprism_kalman_v1') not in runs:
         sys.exit('need at least the target-setting fedprism run')
 
     print('\n== test / val accuracy: every round 1-20, then every 10')
@@ -184,7 +184,7 @@ def main():
             print(f'  {j:5d}  {f(p["C0"]):>8s}  {f(p["C_mean"], 2):>6s}  {p["max_gap"]:7d}  {f(p["K_mean"]):>6s}  '
                   f'{f(p["s_last"], 4):>9s}  {f(p["pi_mean"]):>7s}')
 
-    T, Rf = S.get((a.target, 'fedprism')), S.get((a.reference, 'fedprism'))
+    T, Rf = S.get((a.target, 'fedprism_kalman_v1')), S.get((a.reference, 'fedprism_kalman_v1'))
     print(f'\n== hypotheses ({a.target} vs {a.reference}, fedprism, seed {a.seed}; thresholds fixed in the file header)')
     if Rf is None:
         print('  reference run missing: the comparisons below cannot be made')

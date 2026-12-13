@@ -1,0 +1,281 @@
+"""Pre-registered significance analysis for the CP-10 comparisons (docs/PRISM.md, "Significance bar",
+written 2026-12-13 before any paired baseline re-run result existed). Used by compare_cp10.py and runnable alone.
+
+Usage:
+  python scripts/analysis/significance.py log/                 # every comparison, every setting
+  python scripts/analysis/significance.py log/ --power-only    # measured SDs and minimum detectable margins
+
+Endpoint: test accuracy, mean of the last 10 rounds, paired by (setting, seed). A pair enters only if both runs
+are complete, made with the 0007c flags (RNG-isolated evaluation) and ran on the same device model.
+
+Primary claim, per setting (main, budget_3_6_12, k5, r500): FedPRISM (S2) vs Fed-HeLLo. SIGNIFICANT only if ALL of
+  a) mean paired margin >= MARGIN (0.010, one accuracy point);
+  b) one-sided paired t-test p < ALPHA (0.05) after Holm correction across the primary settings;
+  c) the bootstrap 95% CI of the mean paired margin has a lower bound > 0.
+  The one-sided Wilcoxon signed-rank p is reported (not part of the verdict).
+Secondary claims (each with the same rules, Holm across settings within the claim):
+  (i)   pooled: paired over all (setting, seed) pairs (verdict); a DerSimonian-Laird random-effects estimate over
+        settings is reported for information;
+  (ii)  FedPRISM vs fedprism_nokalman (value of the temporal stage);
+  (iii) FedPRISM vs fedhello_fedavgm_m05 and vs fedhello_fedavgm_m09;
+  (iv)  FedPRISM vs FedHera and Fed-PLoRA arms, when such runs exist (arm names starting 'fedhera' / 'fedplora').
+Power: from the MEASURED SD of paired differences per setting, the smallest margin detectable with 80% power by
+the one-sided paired t-test at N_PLAN (5) seeds, at alpha 0.05 and at the Holm first-step alpha 0.05/4.
+"""
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cp10_runs import FEDPRISM, is_paired, load_runs  # noqa: E402
+
+MARGIN = 0.010
+ALPHA = 0.05
+POWER = 0.80
+N_PLAN = 5
+BOOT = 10000
+BOOT_SEED = 0
+PRIMARY_SETTINGS = ['main', 'budget_3_6_12', 'k5', 'r500']
+REFERENCE = 'fedhello'
+
+
+# ---------------------------------------------------------------------------------------------- statistics
+def last10(xs):
+    xs = [x for x in xs if x is not None]
+    return float(np.mean(xs[-10:])) if xs else None
+
+
+def t_one_sided(d):
+    """(t, one-sided p for mean > 0); (None, None) with fewer than 2 values."""
+    d = np.asarray(d, dtype=float)
+    if d.size < 2:
+        return None, None
+    sd = d.std(ddof=1)
+    if sd == 0:
+        return None, (0.0 if d.mean() > 0 else 1.0)
+    from scipy.stats import t as tdist
+    t = float(d.mean() / (sd / np.sqrt(d.size)))
+    return t, float(tdist.sf(t, d.size - 1))
+
+
+def wilcoxon_one_sided(d):
+    d = np.asarray(d, dtype=float)
+    if d.size < 2 or np.all(d == 0):
+        return None
+    from scipy.stats import wilcoxon
+    return float(wilcoxon(d, alternative='greater').pvalue)
+
+
+def bootstrap_ci(d, level=0.95, n_boot=BOOT, seed=BOOT_SEED):
+    """Percentile bootstrap CI of the mean (fixed generator, so the result is reproducible)."""
+    d = np.asarray(d, dtype=float)
+    if d.size < 2:
+        return None, None
+    rng = np.random.default_rng(seed)
+    means = d[rng.integers(0, d.size, size=(n_boot, d.size))].mean(axis=1)
+    lo, hi = np.percentile(means, [100 * (1 - level) / 2, 100 * (1 + level) / 2])
+    return float(lo), float(hi)
+
+
+def holm(ps):
+    """Holm-adjusted p-values, same order; None stays None."""
+    idx = sorted([i for i, p in enumerate(ps) if p is not None], key=lambda i: ps[i])
+    m, out, run = len(idx), list(ps), 0.0
+    for r, i in enumerate(idx):
+        run = max(run, min(1.0, (m - r) * ps[i]))
+        out[i] = run
+    return out
+
+
+def dersimonian_laird(groups):
+    """Random-effects pooled mean over settings: groups = list of paired-difference arrays (n >= 2 each).
+    Returns (estimate, se, tau2) or (None, None, None)."""
+    g = [np.asarray(x, dtype=float) for x in groups if len(x) >= 2]
+    if len(g) < 2:
+        return None, None, None
+    y = np.array([x.mean() for x in g])
+    v = np.array([x.var(ddof=1) / x.size for x in g])
+    if np.any(v <= 0):
+        return None, None, None
+    w = 1 / v
+    ybar = (w * y).sum() / w.sum()
+    Q = (w * (y - ybar) ** 2).sum()
+    tau2 = max(0.0, (Q - (len(g) - 1)) / (w.sum() - (w ** 2).sum() / w.sum()))
+    ws = 1 / (v + tau2)
+    est = (ws * y).sum() / ws.sum()
+    return float(est), float(np.sqrt(1 / ws.sum())), float(tau2)
+
+
+def power_paired_t(delta, sd, n, alpha):
+    """Power of the one-sided paired t-test for true mean difference delta."""
+    from scipy.stats import nct, t as tdist
+    if n < 2 or sd <= 0:
+        return None
+    crit = tdist.ppf(1 - alpha, n - 1)
+    return float(nct.sf(crit, n - 1, delta / (sd / np.sqrt(n))))
+
+
+def mde(sd, n=N_PLAN, alpha=ALPHA, power=POWER):
+    """Smallest true mean difference detected with the given power (bisection on power_paired_t)."""
+    if sd is None or sd <= 0 or n < 2:
+        return None
+    lo, hi = 0.0, 50 * sd
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        if power_paired_t(mid, sd, n, alpha) < power:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def seeds_needed(sd, margin=MARGIN, alpha=ALPHA, power=POWER, n_max=50):
+    for n in range(2, n_max + 1):
+        if power_paired_t(margin, sd, n, alpha) >= power:
+            return n
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- pairing
+def paired(R, arm, ref, key='test_acc'):
+    """R = {(arm, seed): run} of ONE setting -> ({seed: diff}, {seed: reason skipped})."""
+    seeds = sorted({k for _, k in R})
+    d, skipped = {}, {}
+    for k in seeds:
+        a, b = R.get((arm, k)), R.get((ref, k))
+        if a is None or b is None:
+            if a is not None or b is not None:
+                skipped[k] = 'missing ' + (ref if a is not None else arm)
+            continue
+        if not (a['complete'] and b['complete']):
+            skipped[k] = 'incomplete'
+        elif not (is_paired(a) and is_paired(b)):
+            skipped[k] = 'NOT PAIRED (pre-0007c)'
+        elif a['model'] != b['model']:
+            skipped[k] = f'device models differ ({a["model"]} vs {b["model"]})'
+        else:
+            p = last10([e.get(key) for e in a['ev']])
+            q = last10([e.get(key) for e in b['ev']])
+            if p is None or q is None:
+                skipped[k] = 'no accuracy'
+            else:
+                d[k] = p - q
+    return d, skipped
+
+
+def test_row(d, p_adj):
+    v = np.array(list(d.values()), dtype=float)
+    t, p = t_one_sided(v)
+    lo, hi = bootstrap_ci(v)
+    row = {'n': int(v.size), 'diffs': [float(x) for x in v], 'mean': float(v.mean()) if v.size else None,
+           'sd': float(v.std(ddof=1)) if v.size >= 2 else None, 't': t, 'p': p, 'p_holm': p_adj,
+           'wilcoxon_p': wilcoxon_one_sided(v), 'ci_lo': lo, 'ci_hi': hi}
+    if v.size < 2 or p_adj is None:
+        row['verdict'] = 'NOT TESTABLE'
+    else:
+        ok = row['mean'] >= MARGIN and p_adj < ALPHA and lo is not None and lo > 0
+        row['verdict'] = 'SIGNIFICANT' if ok else 'NOT SIGNIFICANT'
+    return row
+
+
+def claim(by_setting, arm, ref, settings=PRIMARY_SETTINGS):
+    """Per-setting rows (Holm across settings) + pooled row for one comparison arm vs ref."""
+    diffs, skipped = {}, {}
+    for s in settings:
+        diffs[s], skipped[s] = paired(by_setting.get(s, {}), arm, ref)
+    ps = [t_one_sided(list(diffs[s].values()))[1] for s in settings]
+    adj = holm(ps)
+    rows = {s: test_row(diffs[s], pa) for s, pa in zip(settings, adj)}
+    allpairs = {(s, k): x for s in settings for k, x in diffs[s].items()}
+    pooled = test_row(allpairs, t_one_sided(list(allpairs.values()))[1])
+    pooled['random_effects'] = dersimonian_laird([list(diffs[s].values()) for s in settings])
+    return rows, pooled, skipped
+
+
+def comparisons(by_setting):
+    arms = {a for R in by_setting.values() for a, _ in R}
+    out = [('PRIMARY', FEDPRISM, REFERENCE),
+           ('secondary (ii) temporal stage', FEDPRISM, 'fedprism_nokalman'),
+           ('secondary (iii) FedAvgM', FEDPRISM, 'fedhello_fedavgm_m05'),
+           ('secondary (iii) FedAvgM', FEDPRISM, 'fedhello_fedavgm_m09')]
+    for a in sorted(arms):
+        if a.startswith('fedhera') or a.startswith('fedplora'):
+            out.append(('secondary (iv) other baselines', FEDPRISM, a))
+    return out
+
+
+def _f(x, fmt='+.4f'):
+    return '-' if x is None else format(x, fmt)
+
+
+def report(by_setting, out=print):
+    out(f'\n################ significance (pre-registered, docs/PRISM.md): margin >= {MARGIN:.3f}, one-sided paired '
+        f't-test p_holm < {ALPHA} (Holm across {", ".join(PRIMARY_SETTINGS)}), bootstrap 95% CI lower bound > 0')
+    out(f'  FedPRISM = {FEDPRISM}; endpoint: test accuracy, mean of the last 10 rounds; pairs by (setting, seed)')
+    results = {}
+    for label, arm, ref in comparisons(by_setting):
+        rows, pooled, skipped = claim(by_setting, arm, ref)
+        results[(arm, ref)] = (rows, pooled)
+        out(f'  -- {label}: {arm} - {ref}')
+        for s in PRIMARY_SETTINGS:
+            for k, why in sorted(skipped[s].items()):
+                out(f'     WARNING: {s} seed {k} left out: {why}')
+            r = rows[s]
+            out(f'     {s:14s} n={r["n"]} mean {_f(r["mean"])} sd {_f(r["sd"], ".4f")} t {_f(r["t"], ".3f")} '
+                f'p {_f(r["p"], ".4f")} p_holm {_f(r["p_holm"], ".4f")} wilcoxon_p {_f(r["wilcoxon_p"], ".4f")} '
+                f'CI [{_f(r["ci_lo"])}, {_f(r["ci_hi"])}] -> {r["verdict"]}')
+        p = pooled
+        re_ = p['random_effects']
+        out(f'     {"pooled (i)":14s} n={p["n"]} mean {_f(p["mean"])} t {_f(p["t"], ".3f")} p {_f(p["p"], ".4f")} '
+            f'wilcoxon_p {_f(p["wilcoxon_p"], ".4f")} CI [{_f(p["ci_lo"])}, {_f(p["ci_hi"])}] -> {p["verdict"]}'
+            + ('' if re_[0] is None else f'   (random effects {re_[0]:+.4f} +- {re_[1]:.4f}, tau2 {re_[2]:.2e})'))
+    out('  NOT SIGNIFICANT means the data do not support the claim at this n; it is not evidence of no effect.')
+    return results
+
+
+def power_report(by_setting, out=print):
+    """Measured SD of paired differences per setting and comparison, and the minimum detectable margin at N_PLAN."""
+    out(f'\n################ power: minimum margin detectable with {POWER:.0%} power, one-sided paired t-test, '
+        f'{N_PLAN} seeds (alpha {ALPHA} and Holm first step {ALPHA / len(PRIMARY_SETTINGS):.4f})')
+    arms = sorted({a for R in by_setting.values() for a, _ in R})
+    rows = []
+    for s in PRIMARY_SETTINGS:
+        R = by_setting.get(s, {})
+        for ref in [REFERENCE] + [a for a in arms if a != FEDPRISM and a != REFERENCE]:
+            d, _ = paired(R, FEDPRISM, ref)
+            if len(d) < 2:
+                continue
+            sd = float(np.std(list(d.values()), ddof=1))
+            m1, m2 = mde(sd), mde(sd, alpha=ALPHA / len(PRIMARY_SETTINGS))
+            need = seeds_needed(sd, alpha=ALPHA / len(PRIMARY_SETTINGS))
+            rows.append((s, ref, len(d), sd, m1, m2, need))
+            out(f'  {s:14s} {FEDPRISM} - {ref:26s} n={len(d)} sd {sd:.4f}  MDE@{N_PLAN} {_f(m1, ".4f")} '
+                f'(Holm-first {_f(m2, ".4f")})  seeds for MDE <= {MARGIN:.3f} at Holm-first alpha: '
+                f'{need if need else "> 50"}')
+    if not rows:
+        out('  no paired differences with n >= 2 yet')
+    return rows
+
+
+def by_setting_of(runs):
+    by = {}
+    for (s, a, k), r in runs.items():
+        by.setdefault(s, {})[(a, k)] = r
+    return by
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('paths', nargs='+')
+    ap.add_argument('--power-only', action='store_true')
+    a = ap.parse_args()
+    by = by_setting_of(load_runs(a.paths, verbose=False))
+    if not a.power_only:
+        report(by)
+    power_report(by)
+
+
+if __name__ == '__main__':
+    main()

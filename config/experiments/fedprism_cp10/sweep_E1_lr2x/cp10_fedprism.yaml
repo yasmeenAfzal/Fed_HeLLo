@@ -1,7 +1,10 @@
 _base_ : ['./setting.yaml']
-# Arm: FedPRISM (PRISM allocation, adaptive estimator, Kalman). Other PRISM settings: engine defaults.
-# CP-10d: this arm is the Kalman ablation fedprism_kalman_v1 in the selection protocol (docs/PRISM.md).
+# Arm: FedPRISM, frozen at CP-10d 0010 = S2 (PRISM allocation, adaptive estimator, correlation-gated Kalman stage),
+# chosen by the pre-registered selection protocol (docs/PRISM.md). Identical flags to cp10_fedprism_s2.yaml.
+# Runs made with this file BEFORE 0010 were Kalman v1; the analysis tells them apart by their flags
+# (scripts/analysis/cp10_runs.py: canonical_arm), so no log is renamed.
 prism_alloc: prism
 prism_agg: adaptive
 prism_kalman: true
+prism_stage2: s2
 weighting: uniform

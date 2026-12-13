@@ -30,8 +30,10 @@ def test_discovery_from_any_level_and_links(tmp_path):
         found = discover(paths)
         assert len(found) == len(set(found))
     runs = load_runs([tmp_path / 'log'], verbose=False)
-    assert set(runs) == {('main', 'fedprism', 0), ('diag_main', 'fedprism_nokalman', 1), ('main_noholdout', 'fedhello', 0)}
-    assert runs[('main', 'fedprism', 0)]['complete'] and runs[('main', 'fedprism', 0)]['n_rounds'] == 5
+    assert set(runs) == {('main', 'fedprism_kalman_v1', 0), ('diag_main', 'fedprism_nokalman', 1),
+                         ('main_noholdout', 'fedhello', 0)}   # cp10_fedprism.yaml without stage2 flags = Kalman v1
+    r = runs[('main', 'fedprism_kalman_v1', 0)]
+    assert r['complete'] and r['n_rounds'] == 5
     assert not runs[('diag_main', 'fedprism_nokalman', 1)]['complete']
     assert runs[('main_noholdout', 'fedhello', 0)]['expected_rounds'] is None
 
@@ -50,7 +52,7 @@ def _sel_run(root, setting, arm, seed, vals, gpu='NVIDIA L40S', collapse_at=None
 
 def test_selection_protocol(tmp_path):
     from select_cp10 import CANDIDATES, SETTINGS, select
-    base = {'fedprism': 0.50, 'fedprism_s1': 0.55, 'fedprism_s2': 0.5505, 'fedprism_nokalman': 0.45,
+    base = {'fedprism_kalman_v1': 0.50, 'fedprism_s1': 0.55, 'fedprism_s2': 0.5505, 'fedprism_nokalman': 0.45,
             'fedprism_nokalman_step055': 0.60}
     for s in SETTINGS:
         for k in (0, 1):
@@ -70,7 +72,7 @@ def test_selection_refuses_gpu_mix(tmp_path):
     from select_cp10 import CANDIDATES, SETTINGS, select
     for s in SETTINGS:
         for a in CANDIDATES:
-            _sel_run(tmp_path, s, a, 0, [0.5] * 12, gpu='NVIDIA RTXPRO 6000' if a == 'fedprism' else 'NVIDIA L40S')
+            _sel_run(tmp_path, s, a, 0, [0.5] * 12, gpu='NVIDIA RTXPRO 6000' if a == 'fedprism_kalman_v1' else 'NVIDIA L40S')
     msgs = []
     assert select(load_runs([tmp_path / 'log'], verbose=False), [0], 12, out=msgs.append) is None
     assert any('GPU MIX' in m for m in msgs)
@@ -112,20 +114,20 @@ def test_gpu_of_group_only_paired_models_and_clean_stdout(tmp_path):
 
 def test_planner_pins_model_caps_pack_and_lists_reruns(tmp_path):
     from plan_cp10_hours import plan, read_conf
-    for a in ('fedprism', 'fedprism_s1'):
+    for a in ('fedprism_s2', 'fedprism_s1'):
         _paired_run(tmp_path, 'main', a, 0, 'NVIDIA L40')
     _paired_run(tmp_path, 'main', 'fedhello', 0, 'NVIDIA L40S', paired=False)
-    for a in ('fedprism', 'fedprism_s1'):
+    for a in ('fedprism_s2', 'fedprism_s1'):
         _paired_run(tmp_path, 'main', a, 1, 'NVIDIA RTX PRO 6000 Blackwell Server Edition')
     runs = load_runs([tmp_path / 'log'], verbose=False)
     conf = read_conf()
     assert all(v[1] == 2 for v in conf.values())
     msgs = []
     cmds = plan(runs, [('main', 0), ('main', 1), ('budget_3_6_12', 0)],
-                ['fedhello', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedprism'], True,
+                ['fedhello', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedprism_s2'], True,
                 ['L40S', 'RTX6000'], conf, only_missing=True, out=msgs.append)
     assert any('re-run (main, seed 0) fedhello: NOT PAIRED' in m for m in msgs)
-    assert not any('re-run (main, seed 0) fedprism' in m for m in msgs)        # paired and complete (5/5)
+    assert not any('re-run (main, seed 0) fedprism_s2' in m for m in msgs)        # paired and complete (5/5)
     assert cmds[0].startswith('GPU=L40 SETTING=main SEED=0 ARMS=fedhello:fedhello_fedavgm_m05 ')
     assert cmds[1].startswith('GPU=L40 SETTING=main SEED=0 ARMS=fedhello_fedavgm_m09 ')
     assert any(c.startswith('GPU=RTX6000 SETTING=main SEED=1 ') for c in cmds)
@@ -155,3 +157,33 @@ def test_submit_cp10_dry_run_pins_model_and_refuses_mix(tmp_path):
     shutil.rmtree(tmp_path / 'log')
     p = sub('RTX6000')
     assert p.returncode == 0 and 'aoraki_gpu_RTX6000' in p.stdout and '--nodelist' not in p.stdout
+
+
+def test_canonical_arm_fedprism_alias(tmp_path):
+    from cp10_runs import FEDPRISM, canonical_arm
+    assert FEDPRISM == 'fedprism_s2'
+    assert canonical_arm('fedprism', {}) == 'fedprism_kalman_v1'
+    assert canonical_arm('fedprism', {'prism': {'prism_kalman': True, 'prism_stage2': None}}) == 'fedprism_kalman_v1'
+    assert canonical_arm('fedprism', {'prism': {'prism_kalman': True, 'prism_stage2': 's2'}}) == 'fedprism_s2'
+    assert canonical_arm('fedprism_kalman_v1', {'prism': {'prism_kalman': True}}) == 'fedprism_kalman_v1'
+    assert canonical_arm('fedhello', {'prism': {'prism_stage2': 's2'}}) == 'fedhello'
+    d = _paired_run(tmp_path, 'main', 'fedprism', 0, 'NVIDIA L40')
+    m = json.loads((d / 'run_manifest.json').read_text())
+    m['prism'].update(prism_kalman=True, prism_stage2='s2')
+    (d / 'run_manifest.json').write_text(json.dumps(m))
+    assert set(load_runs([tmp_path / 'log'], verbose=False)) == {('main', 'fedprism_s2', 0)}
+
+
+def test_s2_stats_script(tmp_path):
+    import subprocess
+    d = _paired_run(tmp_path, 'main', 'fedprism_s2', 0, 'NVIDIA L40S')
+    rows = [{'round': t, 'layer': j, 'C': 2, 'K': 0.5, 's1_factor': 0.2, 's2_gate': t >= 20,
+             's2_applied': 'kalman' if t >= 20 else 's1'} for t in range(30) for j in range(2)]
+    (d / 'layers.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    script = Path(__file__).resolve().parents[1] / 'scripts/analysis/s2_stats.py'
+    out = subprocess.run([sys.executable, str(script), str(tmp_path / 'log')], capture_output=True, text=True,
+                         check=True).stdout
+    early = next(x for x in out.splitlines() if 'all' in x and 'r1-20' in x).split()
+    late = next(x for x in out.splitlines() if 'all' in x and 'r21+' in x).split()
+    assert early[5] == '0.000' and late[5] == '1.000'      # gate_open column
+    assert late[7] == '0.500'                              # K_mean

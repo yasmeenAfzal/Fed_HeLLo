@@ -1,0 +1,6 @@
+_base_ : ['./setting.yaml']
+# Arm (ablation): FedPRISM with the Kalman v1 temporal stage (the `fedprism` arm before CP-10d 0010).
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+weighting: uniform
