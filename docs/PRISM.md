@@ -855,3 +855,32 @@ schedule, hold-out and evaluation as every arm. Smoke setting `fedhera_smoke` (3
 before the S2/S2b selection is final; the FedHera comparison (Fed-HeLLo, chosen FedPRISM, FedHera M1,
 FedHera+PRISM-agg M1; main and budget_3_6_12; seeds 0, 1, 2; val for any choice; M2 secondary) is pre-registered
 in docs/FEDHERA_PLAN.md section 6 and uses the same significance bar as every comparison here.
+
+## Drift sweep: fedhello, FedHera, FedPRISM, FedPRISM-D over E (pre-registered 2026-12-14, patch 0019; nothing run)
+Extends section B (local-epoch sweep) with FedHera and FedPRISM-D; questions fixed now, before any sweep run.
+**Order.** Nothing runs before the S2/S2b selection (`--protocol s2b_k5`) is final; then the FedPRISM-D beta step
+(`--protocol prism_d_beta` or `prism_d_beta_s2b`, sweep_E5 seed 0); then this sweep.
+**Arms** (configs already in sweep_E1/E3/E5/E7, drift on, same fix flags; `drift_sweep.py arms` prints them):
+fedhello; FedHera = `fedhera_m1` (matched upload); FedPRISM = the selected base (`fedprism` counted as fedprism_s2,
+or `fedprism_s2b`); FedPRISM-D = that base's D arm with the chosen beta. Secondary (`--with-prismagg`): FedHera +
+PRISM aggregation on the same base. fedprism_nokalman and the `_lr2x` stress variants are not part of this sweep.
+**Runs.** E in {1, 3, 5, 7}, seed 0, 100 rounds, one device model for all E (`--models`); runs already made in a
+sweep setting with the same flags are reused (the beta step's sweep_E5 seed 0 runs). The FedPRISM-D success check
+(C1-C3, E = 1 and 5, seeds 1-3, `fedprism_d_check.py`) is separate and unchanged.
+**Metrics** (drift.jsonl, mean over rounds; val from eval.jsonl): global_drift 1 - cos and rel. error (applied
+update vs the full-participation all-layer oracle aggregate), agg_err rel. error, mean_rel_drift_trained and
+mean_rel_drift_all, mean dispersion, val last 10, early single-class collapse (rounds 1-20), and for FedPRISM-D the
+staleness mean cos(u_t-1, applied_t).
+**Questions (descriptive, seed 0, no significance and no effect size):**
+Q1 does global_drift grow with E for each arm, and is each arm's global_drift below fedhello's at every E?
+Q2 what share of the global error is aggregation error (agg_err rel / global rel) per arm and E?
+Q3 does the order of the arms by val accuracy change with E?
+Q4 does any arm collapse early (one predicted class in rounds 1-20) at any E?
+**Bias, stated with every table.** rel_drift_* use the uncorrected client as the oracle, so client-side corrections
+(FedPRISM-D) raise them by construction; FedHera trains every layer, so its rel_drift_trained equals
+rel_drift_all and is not comparable with the partial-layer arms' rel_drift_trained. They are descriptive only.
+**Cost.** The drift oracle trains every client twice and holds a second model copy: run `cp10_memcheck` on a sweep
+setting (with fedhera_m1, which trains all 12 layers) before packing; without measured sweep times the planner
+uses its flagged 03:00:00 default.
+**Report.** `python scripts/analysis/drift_sweep.py report log/ --base <s2|s2b> --beta <025|05|075|09>`; plots with
+`plot_drift.py log/ --settings sweep_E1 sweep_E3 sweep_E5 sweep_E7`.
