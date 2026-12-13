@@ -1,4 +1,8 @@
-# FedHera baseline: porting plan (CP-10d 0008 D). Plan only; nothing ported yet.
+# FedHera baseline: porting plan (CP-10d 0008 D).
+
+Status (CP-10d 0018): ported; see docs/FEDHERA_PORT.md for the equivalence notes and every deviation. Where this
+plan and FEDHERA_PORT.md differ (M1 budgets derived per setting, round-0 rank cap, safety 1.0 for M1), FEDHERA_PORT.md
+is what the code does.
 
 Source: FedHera, "Towards Drift-Resilient Federated Fine-tuning with Heterogeneous Resources" (ICML 2026),
 https://github.com/shock-xiaoke/FedHera, Apache-2.0 (`source-code/LICENSE`). Read at commit

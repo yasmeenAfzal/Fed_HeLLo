@@ -91,8 +91,12 @@ if __name__ == '__main__':
             from algorithms.engine.ffm_prism import ffm_prism
             args.prism_seed, args.prism_repeat = args.seed + r, r   # private generators follow the repeat seed
             best_result, metric_keys = ffm_prism(args)
+        elif args.method == "fedhera":  # FedHera baseline port (CP-10d 0018), registered additively
+            from algorithms.engine.ffm_fedhera import ffm_fedhera
+            args.prism_seed, args.prism_repeat = args.seed + r, r
+            best_result, metric_keys = ffm_fedhera(args)
         else:  # added CP-10d 0013: fail loudly instead of NameError on metric_keys (no valid config affected)
-            raise ValueError(f'unknown method {args.method!r}: expected ffm_fedavg or fedprism')
+            raise ValueError(f'unknown method {args.method!r}: expected ffm_fedavg, fedprism or fedhera')
         score_box = [[] for _ in range(len(metric_keys))]
         for index, (key, value) in enumerate(metric_keys.items()):
             if value == 1:

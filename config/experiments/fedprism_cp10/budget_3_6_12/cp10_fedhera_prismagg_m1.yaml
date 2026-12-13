@@ -1,0 +1,8 @@
+_base_ : ['./cp10_fedhera_m1.yaml']
+# Arm: FedHera + PRISM aggregation (M1): FedHera's client side unchanged; the server update of each module is the
+# PRISM per-layer estimator over the clients that trained it (r_main > 0), with the frozen FedPRISM stage flags (S2,
+# as cp10_fedprism.yaml). Inclusion is deterministic (pi = 1), see docs/FEDHERA_PORT.md.
+fedhera_agg: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2

@@ -1,0 +1,379 @@
+"""FedHera baseline on ViT / CIFAR-100 (CP-10d 0018). A port of FedHera (https://github.com/shock-xiaoke/FedHera,
+commit 13ea5c1, Apache-2.0; algorithm pieces in utils/fedhera_port.py) into this code base, so that it shares the
+data, partition, tiers, client schedule, local optimiser, validation hold-out, evaluation, logging and drift metrics
+of every other CP-10 arm. Every deviation from their code is listed in docs/FEDHERA_PORT.md.
+
+Per round t:
+  1. server: SVD of the dense global update Delta W per module (query, value of 12 layers) (t > 0);
+  2. per selected client: water-filling r_tot (download budget) then r_main (step budget) per module; push
+     B, A = first r_tot SVD components; ATW scales the tail (components r_main..r_tot) by sqrt(lambda_i);
+     prefix (r_main) trainable, tail frozen, scaling alpha / r_tot (round 0: plain rank-fedhera_r0 LoRA on every
+     module, default init, as theirs before the first push);
+  3. local training with the shared exact-freeze local update (every layer trainable);
+  4. server: fedhera_agg 'fedhera' (theirs, server_agg 'unbiased'):
+         Delta W += sum_i w_i (s_i B_i A_i - s_i^0 B_i^0 A_i^0), w_i = n_i / sum_selected n
+     or 'prism' (FedHera + PRISM aggregation): per module, the PRISM estimator (prism_agg, prism_kalman,
+     prism_stage2 as in the FedPRISM arm) over the contributors C_l = {i: r_main,il > 0} with inclusion
+     probability 1 (water-filling is deterministic), Delta W += its output;
+     ATW scores s_i = cos(latest upload of client i, Delta W) for every client that has uploaded, stamped t;
+  5. evaluation of the global model base + Delta W (LoRA adapter zero), as the other arms.
+
+Config keys (defaults): fedhera_tiers 'matched' (M1: per-tier r_tot = our upload of that tier spread over all modules,
+r_main = r_tot x their native ratio; main: 1/8, 2/12, 4/16 = our upload 192 / 288 / 384 columns) | 'native' (M2: 4/32, 8/48, 16/64); fedhera_safety 1.0 (M1) or 1.1 (theirs);
+fedhera_atw true; fedhera_atw_temperature 2.0; fedhera_r0 8 (their lora_r default); fedhera_agg 'fedhera' | 'prism'.
+"""
+import copy
+import os
+import re
+import time
+from fractions import Fraction
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+from utils.data_pre_process import load_partition, DatasetSplit
+from utils.model_utils import model_setup
+from utils.prism import make_generator, PrismLayerState
+from utils.prism_log import RunLogger
+from utils.prism_eval import prism_eval
+from utils import fedhera_port as fh
+from test import test_vit
+from .ffm_fedavg_depthffm_fim import vit_collate_fn
+from .ffm_prism import (_cfg, _args_dict, _load_partition_with_holdout, LocalUpdateExactFreeze, VAL_HOLDOUT_SEED)
+
+FEDHERA_DEFAULTS = dict(fedhera_tiers='matched', fedhera_safety=None, fedhera_atw=True, fedhera_atw_temperature=2.0,
+                        fedhera_r0=8, fedhera_agg='fedhera')
+_MOD_RE = re.compile(r'layer\.(\d+)\.attention\.attention\.(query|value)$')
+
+
+def _fh_cfg(args):
+    c = {k: getattr(args, k, v) for k, v in FEDHERA_DEFAULTS.items()}
+    if c['fedhera_tiers'] not in ('matched', 'native'):
+        raise ValueError("fedhera_tiers must be 'matched' or 'native'")
+    if c['fedhera_agg'] not in ('fedhera', 'prism'):
+        raise ValueError("fedhera_agg must be 'fedhera' or 'prism'")
+    if c['fedhera_safety'] is None:
+        c['fedhera_safety'] = 1.0 if c['fedhera_tiers'] == 'matched' else 1.1
+    return c
+
+
+def lora_modules(net):
+    """{(layer, 'query'|'value'): peft LoRA Linear} of a peft ViT."""
+    out = {}
+    for name, m in net.named_modules():
+        mm = _MOD_RE.search(name)
+        if mm and hasattr(m, 'lora_A') and hasattr(m, 'update_layer'):
+            out[(int(mm.group(1)), mm.group(2))] = m
+    return out
+
+
+def ffm_fedhera(args):
+    cfg = _cfg(args)
+    fcfg = _fh_cfg(args)
+    if 'vit' not in args.model:
+        raise NotImplementedError('the FedHera port supports the ViT path only')
+    if not cfg['fix_freeze_match']:
+        raise ValueError('the FedHera port trains every layer through LocalUpdateExactFreeze: set fix_freeze_match true')
+    tl = {'engine_start': time.time()}
+    n_hold = int(cfg['prism_val_holdout'])
+    holdout_set, holdout_idx = None, None
+    if n_hold > 0:
+        parts, holdout_set, holdout_idx = _load_partition_with_holdout(args, n_hold)
+    else:
+        parts = load_partition(args)
+    args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = parts
+    args, net_glob, global_model, args.dim = model_setup(args)
+    tl['model_ready'] = time.time()
+    loaders = [DataLoader(DatasetSplit(dataset_train, dict_users[i], args), shuffle=True, collate_fn=vit_collate_fn,
+                          batch_size=args.batch_size) for i in range(args.num_users)]
+    group_cnt = []
+    for g in range(len(args.heterogeneous_group)):
+        group_cnt.append(args.num_users - sum(group_cnt) if g == len(args.heterogeneous_group) - 1
+                         else int(args.num_users * float(Fraction(args.heterogeneous_group[g]))))
+    args.user_groupid_list = []
+    for gid, c in enumerate(group_cnt):
+        args.user_groupid_list += [gid] * c
+    l = args.lora_layer
+    args.block_ids_list = [list(range(l)) for _ in range(args.num_users)]   # FedHera: every layer trainable
+    n_true = [len(dict_users[i]) for i in range(args.num_users)]
+    pc = net_glob.peft_config['default']
+    alpha, dropout = float(pc.lora_alpha), float(pc.lora_dropout)
+
+    mods = lora_modules(net_glob)
+    keys = sorted(mods)
+    if len(keys) != 2 * l:
+        raise ValueError(f'expected query and value LoRA in {l} layers, found {len(keys)} modules')
+    specs = {k: (mods[k].out_features, mods[k].in_features) for k in keys}
+    dense = {k: torch.zeros(specs[k], dtype=torch.float32) for k in keys}
+    tiers = fh.tier_targets(fcfg['fedhera_tiers'],
+                            {g: int(getattr(args, f'heterogeneous_group{g}_lora')) for g in range(len(group_cnt))},
+                            int(pc.r), l)
+    budget = {g: fh.tier_budget(specs, tiers[g][0], tiers[g][1], float(fcfg['fedhera_safety'])) for g in tiers}
+    pstate = None
+    if fcfg['fedhera_agg'] == 'prism':
+        pstate = {k: PrismLayerState(beta_agg=cfg['prism_beta_agg'], kmin=cfg['prism_kmin'], trust=cfg['prism_trust'],
+                                     rho=cfg['prism_q_rate'], sigma_mode=cfg['prism_sigma'],
+                                     kalman=bool(cfg['prism_kalman']), coast=bool(cfg['prism_kalman_coast']),
+                                     stage2=cfg['prism_stage2'], ess_guard=bool(cfg['prism_ess_guard'])) for k in keys}
+    atw_stats, last_upload = {}, {}
+    head_keys = [k for k in global_model if 'classifier' in k]
+    head_state = {k: global_model[k].detach().cpu().clone() for k in head_keys}
+
+    # evaluation model: base weights + Delta W, the default adapter contributes 0
+    eval_net = copy.deepcopy(net_glob)
+    eval_mods = lora_modules(eval_net)
+    base_w = {k: eval_mods[k].weight.detach().clone() for k in keys}
+    with torch.no_grad():
+        for k in keys:
+            eval_mods[k].lora_B['default'].weight.zero_()
+
+    def global_net():
+        with torch.no_grad():
+            for k in keys:
+                eval_mods[k].weight.copy_(base_w[k] + dense[k].to(base_w[k].device, base_w[k].dtype))
+            sd = eval_net.state_dict()
+            for k in head_keys:
+                sd[k].copy_(head_state[k].to(sd[k].device, sd[k].dtype))
+        return eval_net
+
+    pseed = int(getattr(args, 'prism_seed', args.seed))
+    rep = int(getattr(args, 'prism_repeat', 0))
+    run_dir = cfg['prism_out'] or os.path.join(args.log_path, 'prism')
+    if os.environ.get('FEDPRISM_RUN_TAG'):
+        run_dir = f"{run_dir}_{os.environ['FEDPRISM_RUN_TAG']}"
+    if rep:
+        run_dir = f'{run_dir}_rep{rep}'
+    log = RunLogger(run_dir, enabled=args.accelerator.is_local_main_process)
+    print(f'[PRISM] run_dir {os.path.abspath(run_dir)}', flush=True)
+    link = os.environ.get('FEDPRISM_LINK')
+    if link and args.accelerator.is_local_main_process:
+        os.makedirs(os.path.dirname(os.path.abspath(link)), exist_ok=True)
+        if os.path.islink(link):
+            os.remove(link)
+        os.symlink(os.path.abspath(run_dir), link)
+    log.manifest(_args_dict(args),
+                 {'prism': cfg, 'fedhera': fcfg, 'engine': 'fedhera_port',
+                  'fedhera_upstream': 'shock-xiaoke/FedHera@13ea5c1aa3741b0021a7fe0bce5cfaea390df072',
+                  'fedhera_budgets': {str(g): b for g, b in budget.items()},
+                  'slurm_partition': os.environ.get('SLURM_JOB_PARTITION'),
+                  'n_i': n_true, 'tier': args.user_groupid_list,
+                  'val_holdout': None if holdout_idx is None else
+                  {'n': int(len(holdout_idx)), 'seed': VAL_HOLDOUT_SEED,
+                   'sha256_indices': __import__('hashlib').sha256(np.asarray(holdout_idx, np.int64).tobytes()).hexdigest()}})
+    drift = None
+    if cfg['prism_drift']:
+        from utils.drift import DriftTracker, LowRank
+        drift = DriftTracker(net_glob, rank=cfg['prism_drift_rank'], save_rounds=cfg['prism_drift_save_rounds'],
+                             run_dir=run_dir if args.accelerator.is_local_main_process else None)
+    for k, v in tl.items():
+        log.append('timeline.jsonl', {'event': k, 't': v})
+    best_test_acc = 0.0
+    metric_keys = {'Accuracy': 0, 'F1': 0, 'Macro_F1': 0, 'Micro_F1': 0}
+    local_solver = LocalUpdateExactFreeze(args=args)
+
+    for t in range(args.round):
+        times = {}
+        t0 = time.time()
+        log.append('timeline.jsonl', {'event': 'round_start', 'round': t, 't': t0})
+        if cfg['fix_lr_decay']:
+            if (t + 1) % args.lr_step_size == 0:
+                args.local_lr = args.local_lr * args.decay_weight
+        else:
+            if t+1 % args.lr_step_size == 0:   # noqa: E228  (CP-0 4.1, as every arm when the fix is off)
+                args.local_lr = args.local_lr * args.decay_weight
+        if cfg['prism_schedule'] == 'global':
+            selected = list(np.random.choice(range(args.num_users), args.num_selected_users, replace=False))
+        else:
+            selected = list(make_generator(pseed, t, 'schedule').choice(args.num_users, args.num_selected_users,
+                                                                        replace=False))
+        usv = fh.svd_all(dense) if t > 0 else None
+        times['svd'] = time.time() - t0
+        if drift is not None:
+            drift.reset()
+            drift.keys, drift.layers = keys, sorted(set(j for j, _ in keys))
+            oracle_start = copy.deepcopy(global_net())
+        dense_before = {k: v.clone() for k, v in dense.items()}
+        t2 = time.time()
+        deltas, weights, losses, head_updates, ranks, lambdas = [], [], [], [], [], []
+        bytes_up = bytes_down = bytes_down_theirs = 0
+        for i in selected:
+            g = args.user_groupid_list[i]
+            model = copy.deepcopy(net_glob)
+            with torch.no_grad():
+                sd = model.state_dict()
+                for k in head_keys:
+                    sd[k].copy_(head_state[k].to(sd[k].device, sd[k].dtype))
+            cm = lora_modules(model)
+            pt = fh.PrefixTail()
+            init = {}
+            if usv is None:   # round 0: plain rank-r0 LoRA (default init) on every module, as theirs before a push
+                r0 = max(1, min(int(fcfg['fedhera_r0']), int(tiers[g][1])))   # capped at the tier's r_tot (M1 budget)
+                r_tot = {k: r0 for k in keys}
+                r_main = dict(r_tot)
+                lam = 1.0
+                gen = torch.Generator().manual_seed(int(make_generator(pseed, t, 'fedhera_init').integers(2 ** 31)
+                                                        + int(i)))
+                for k in keys:
+                    a, b = fh.default_lora_init(specs[k][0], specs[k][1], r0, gen)
+                    pt.install(cm[k], k, a, b, r0, r0, alpha, dropout)
+                    init[k] = (a.clone(), b.clone(), alpha / r0)
+            else:
+                r_tot, r_main = fh.allocate(usv, specs, budget[g])
+                lam = fh.atw_lambda(atw_stats.get(i), t - 1, fcfg['fedhera_atw_temperature']) \
+                    if fcfg['fedhera_atw'] else 1.0
+                for k in keys:
+                    rt, rm = int(r_tot[k]), int(r_main[k])
+                    if rt <= 0:
+                        pt.install(cm[k], k, torch.zeros(0, specs[k][1]), torch.zeros(specs[k][0], 0), 0, 0, alpha,
+                                   dropout)
+                        continue
+                    a, b = fh.svd_push(usv[k], rt, alpha)
+                    init[k] = (a.clone(), b.clone(), alpha / rt)            # their init: the unscaled push
+                    if lam < 0.999 and rm < rt:                             # ATW: tail scaled by sqrt(lambda)
+                        a, b = a.clone(), b.clone()
+                        a[rm:] *= lam ** 0.5
+                        b[:, rm:] *= lam ** 0.5
+                    pt.install(cm[k], k, a, b, rm, rt, alpha, dropout)
+                    bytes_down += (specs[k][0] + specs[k][1]) * rt * 4
+                    bytes_down_theirs += (specs[k][0] + specs[k][1]) * rt * fh.BYTES_DOWN_MAIN
+            ranks.append({'client': int(i), 'tier': int(g), 'r_tot': int(sum(r_tot.values())),
+                          'r_main': int(sum(r_main.values())), 'modules_trained': int(sum(1 for v in r_main.values() if v > 0))})
+            lambdas.append(lam)
+            c_ep, o_ep = [], []
+            if drift is not None:
+                rng_start = drift.rng_get()
+                start_f = pt.full_factors()
+
+                def hook(m, epoch, pt=pt, start_f=start_f, store=c_ep):
+                    now = pt.full_factors()
+                    store.append({k: LowRank(torch.cat([now[k][2] * now[k][1], -start_f[k][2] * start_f[k][1]], 1).double(),
+                                             torch.cat([now[k][0], start_f[k][0]], 0).double())
+                                  for k in keys if k in now and k in start_f})
+                local_solver.epoch_hook = hook
+            _, loss, _ = local_solver.lora_tuning(model=model, ldr_train=loaders[i], args=args, client_index=len(deltas),
+                                                  client_real_id=i, round=t, hete_group_id=g)
+            local_solver.epoch_hook = None
+            if drift is not None:
+                drift.train_oracle(oracle_start, loaders[i], args, rng_start, o_ep)
+                drift.add_client(i, g, range(l), n_true[i], c_ep, o_ep)
+            fac = pt.full_factors()
+            pt.remove()
+            d = {}
+            for k in keys:
+                if k not in fac or fac[k][0].shape[0] == 0 or int(r_tot[k]) <= 0:
+                    continue
+                p = fh.product(fac[k])
+                p0 = fh.product(init[k]) if k in init else None
+                d[k] = p - p0 if p0 is not None else p
+                bytes_up += (specs[k][0] + specs[k][1]) * int(r_tot[k]) * 4
+            last_upload[i] = {k: fac[k] for k in d}
+            deltas.append((i, d, {k: int(r_main[k]) for k in keys}))
+            weights.append(n_true[i])
+            if loss:
+                losses.append(float(loss))
+            if cfg['aggregate_head']:
+                msd = model.state_dict()
+                head_updates.append((n_true[i], {k: msd[k].detach().cpu() - head_state[k] for k in head_keys
+                                                 if 'modules_to_save' in k}))
+            del model
+        times['train'] = time.time() - t2
+
+        # ------------------------------------------------------------------ server
+        t3 = time.time()
+        w = np.asarray(weights, dtype=np.float64)
+        w = w / w.sum()
+        contrib = {}
+        if fcfg['fedhera_agg'] == 'fedhera':
+            for wi, (_, d, _) in zip(w, deltas):
+                for k, v in d.items():
+                    dense[k] = dense[k] + float(wi) * v
+        else:
+            for k in keys:
+                rows = [(wi, d[k]) for wi, (_, d, rm) in zip(w, deltas) if k in d and rm[k] > 0]
+                contrib[k] = len(rows)
+                if not rows:
+                    pstate[k].step(torch.zeros((0, 1), dtype=torch.float64), [], [], [], mode=cfg['prism_agg'], round_=t)
+                    continue
+                D = torch.stack([v.reshape(-1).double() for _, v in rows])
+                om = np.asarray([wi for wi, _ in rows])
+                upd = pstate[k].step(D, om, np.ones(len(rows)), np.zeros(len(rows), dtype=int), mode=cfg['prism_agg'],
+                                     round_=t)
+                if upd is not None:
+                    dense[k] = dense[k] + upd.reshape(specs[k]).float()
+        if head_updates:
+            ntot = float(sum(n for n, _ in head_updates))
+            for k in head_updates[0][1]:
+                head_state[k] = head_state[k] + sum((n / ntot) * u[k] for n, u in head_updates)
+        if fcfg['fedhera_atw']:
+            dn = float(torch.sqrt(sum((v.float() ** 2).sum() for v in dense.values())))
+            for i, f in last_upload.items():
+                atw_stats[i] = (fh.atw_score(f, dense, dn), t)
+        times['aggregate'] = time.time() - t3
+        drift_row = None
+        if drift is not None:
+            eye = {k: torch.eye(specs[k][1], dtype=torch.float64) for k in keys}
+            drift_row = drift.end_round(t, None, applied={k: LowRank((dense[k] - dense_before[k]).double(), eye[k])
+                                                          for k in keys})
+
+        # ------------------------------------------------------------------ evaluation (as every arm)
+        t4 = time.time()
+        net = global_net()
+        net.eval()
+        test_stats = val_stats = None
+        if cfg['prism_eval_isolate_rng']:
+            rng_cpu = torch.get_rng_state()
+            rng_cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        do_test = (cfg['prism_eval_schedule'] == 'every' or (t + 1) % int(cfg['prism_eval_test_every']) == 0
+                   or t >= args.round - int(cfg['prism_eval_test_last']))
+        test_acc = None
+        if do_test and cfg['prism_eval_stats']:
+            test_acc, test_stats = prism_eval(copy.deepcopy(net), dataset_test, args, t)
+        elif do_test:
+            test_acc, _ = test_vit(copy.deepcopy(net), dataset_test, args, t)
+        val_acc = None
+        if holdout_set is not None:
+            if cfg['prism_eval_stats']:
+                val_acc, val_stats = prism_eval(copy.deepcopy(net), holdout_set, args, t)
+            else:
+                val_acc, _ = test_vit(copy.deepcopy(net), holdout_set, args, t)
+        if cfg['prism_eval_isolate_rng']:
+            torch.set_rng_state(rng_cpu)
+            if rng_cuda is not None:
+                torch.cuda.set_rng_state_all(rng_cuda)
+        if test_acc is not None and test_acc > best_test_acc:
+            best_test_acc = test_acc
+            metric_keys['Accuracy'] = 1
+        times['eval'] = time.time() - t4
+        times['round'] = time.time() - t0
+        train_loss = float(np.mean(losses)) if losses else float('nan')
+        by_tier = {}
+        for r in ranks:
+            by_tier.setdefault(str(r['tier']), []).append(r)
+        log.append('rounds.jsonl', {
+            'round': t, 'selected': [int(i) for i in selected], 'lr': args.local_lr, 'train_loss': train_loss,
+            'bytes_up': int(bytes_up), 'bytes_down': int(bytes_down), 'bytes_down_fedhera_accounting': float(bytes_down_theirs),
+            'fedhera_agg': fcfg['fedhera_agg'], 'tiers': fcfg['fedhera_tiers'],
+            'ranks_by_tier': {g: {'r_tot': float(np.mean([r['r_tot'] for r in rr])),
+                                  'r_main': float(np.mean([r['r_main'] for r in rr])),
+                                  'modules_trained': float(np.mean([r['modules_trained'] for r in rr]))}
+                              for g, rr in sorted(by_tier.items())},
+            'clients': ranks, 'atw_lambda_mean': float(np.mean(lambdas)) if lambdas else None,
+            'dense_norm': float(torch.sqrt(sum((v.float() ** 2).sum() for v in dense.values()))),
+            'update_norm': float(torch.sqrt(sum(((dense[k] - dense_before[k]).float() ** 2).sum() for k in keys))),
+            'prism_contributors': contrib or None,
+            'global_drift': None if drift_row is None else drift_row['global_drift'],
+            'times_s': times})
+        if drift_row is not None:
+            log.append('drift.jsonl', drift_row)
+        log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})
+        log.append('eval.jsonl', {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
+                                  'best_test_acc': float(best_test_acc),
+                                  'val_acc': None if val_acc is None else float(val_acc),
+                                  'test_stats': test_stats, 'val_stats': val_stats})
+        if args.accelerator.is_local_main_process:
+            print(f"[FEDHERA] r={t} loss={train_loss:.4f} test={'-' if test_acc is None else f'{test_acc:.4f}'} "
+                  f"val={'-' if val_acc is None else f'{val_acc:.4f}'} up={bytes_up / 2**20:.1f}MB "
+                  f"down={bytes_down / 2**20:.1f}MB t={times['round']:.1f}s", flush=True)
+        args.accelerator.wait_for_everyone()
+    return (best_test_acc, 0.0, 0.0, 0.0), metric_keys

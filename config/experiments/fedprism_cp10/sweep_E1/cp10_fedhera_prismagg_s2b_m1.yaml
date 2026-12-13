@@ -1,0 +1,4 @@
+_base_ : ['./cp10_fedhera_prismagg_m1.yaml']
+# Arm: FedHera + PRISM aggregation (M1) with the S2b stage (as cp10_fedprism_s2b.yaml); used if the S2/S2b selection
+# picks S2b.
+prism_stage2: s2b

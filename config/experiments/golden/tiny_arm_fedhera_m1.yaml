@@ -1,0 +1,5 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d 0018 test only: FedHera port (M1, matched upload) on the tiny config, same fix flags as every arm.
+method: fedhera
+fedhera_tiers: matched
+fedhera_agg: fedhera

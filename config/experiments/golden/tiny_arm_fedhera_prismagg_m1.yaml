@@ -1,0 +1,5 @@
+_base_ : ['./tiny_arm_fedhera_m1.yaml']
+# CP-10d 0018 test only: FedHera + PRISM aggregation (S2b stage, drift on).
+fedhera_agg: prism
+prism_stage2: s2b
+prism_drift: true

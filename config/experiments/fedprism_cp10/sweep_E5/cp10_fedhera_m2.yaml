@@ -1,0 +1,4 @@
+_base_ : ['./cp10_fedhera_m1.yaml']
+# Arm: FedHera port, M2 (secondary): their native tiers Low (4, 32), Medium (8, 48), High (16, 64), safety 1.1;
+# upload about 4 x ours, reported with its measured bytes.
+fedhera_tiers: native

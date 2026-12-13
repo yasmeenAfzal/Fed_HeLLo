@@ -844,3 +844,14 @@ CPU check: `tests/test_prism_d_smoke.py` (config identity for all arms; 3 rounds
 tiny offline setup). GPU smoke on Aoraki (not prepared as a submission; the command when wanted):
 `GPU=L40S SETTING=prism_d_smoke SEED=0 PACK=1 TIME=01:00:00 ARMS=fedprism_d_b05:fedprism_s2b_d_b05:fedprism_scaffold:fedprism_s2b_scaffold scripts/sbatch/submit_cp10.sh`
 (drift doubles memory: check with cp10_memcheck before packing).
+
+## FedHera baseline (implemented, patch 0018; nothing run)
+Engine `method: fedhera` (algorithms/engine/ffm_fedhera.py), ported from FedHera 13ea5c1 (Apache-2.0); equivalence
+notes and the 15 flagged deviations in docs/FEDHERA_PORT.md. Arms in main/, budget_3_6_12/ and sweep_E1/3/5/7/:
+`fedhera_m1` (primary, matched upload), `fedhera_m2` (their native tiers, secondary, about 4 x our upload, reported
+with its bytes), `fedhera_prismagg_m1` (FedHera client side + PRISM per-module aggregation, S2) and
+`fedhera_prismagg_s2b_m1` (same with S2b); only the variant matching the S2/S2b selection is used. Same fix flags,
+schedule, hold-out and evaluation as every arm. Smoke setting `fedhera_smoke` (3 rounds). Nothing is submitted
+before the S2/S2b selection is final; the FedHera comparison (Fed-HeLLo, chosen FedPRISM, FedHera M1,
+FedHera+PRISM-agg M1; main and budget_3_6_12; seeds 0, 1, 2; val for any choice; M2 secondary) is pre-registered
+in docs/FEDHERA_PLAN.md section 6 and uses the same significance bar as every comparison here.

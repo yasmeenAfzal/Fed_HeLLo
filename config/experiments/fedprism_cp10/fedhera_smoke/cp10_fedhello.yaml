@@ -1,0 +1,4 @@
+_base_ : ['../sweep_E5/cp10_fedhello.yaml']
+# 3-round smoke run of sweep_E5 arm fedhello (FedHera port, CP-10d 0018): same code path and flags, round 3. Not a result.
+round: 3
+prism_eval_test_last: 3

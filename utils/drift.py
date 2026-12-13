@@ -198,8 +198,11 @@ class DriftTracker(object):
                              'weight': float(weight), 'epochs': rows, '_c': c_epochs, '_o': o_epochs})
 
     # ---------------------------------------------------------------- per round
-    def end_round(self, t, global_after) -> dict:
-        applied = delta(lora_factors(global_after), self.start, self.scaling)
+    def end_round(self, t, global_after, applied=None) -> dict:
+        """applied: the round's applied update as {key: LowRank}; default (None) = the LoRA change of global_after
+        since begin_round (every LoRA engine). Engines with another global state (FedHera, 0017) pass it."""
+        if applied is None:
+            applied = delta(lora_factors(global_after), self.start, self.scaling)
         w = np.array([c['weight'] for c in self.clients], dtype=np.float64)
         w = w / w.sum()
         last_c = [c['_c'][-1] for c in self.clients]
