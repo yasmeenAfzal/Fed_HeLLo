@@ -1,3 +1,6 @@
 [submodule "third_party/Fed-PLoRA"]
 	path = third_party/Fed-PLoRA
 	url = https://github.com/TNI-playground/Fed-PLoRA.git
+[submodule "third_party/FedHera"]
+	path = third_party/FedHera
+	url = https://github.com/shock-xiaoke/FedHera
