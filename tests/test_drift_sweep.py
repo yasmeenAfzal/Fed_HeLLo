@@ -25,7 +25,7 @@ def test_arm_names_follow_the_selection():
         arm_names('s2c', '05')
 
 
-@pytest.mark.parametrize('base', ['s2', 's2b'])
+@pytest.mark.parametrize('base', ['s2', 's2b', 's2j'])
 def test_every_sweep_arm_exists_with_drift_and_shared_fix_flags(base):
     for E in ES:
         ref = Config.fromfile(str(REPO / f'config/experiments/fedprism_cp10/sweep_E{E}/cp10_fedhello.yaml')).to_dict()

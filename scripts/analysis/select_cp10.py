@@ -20,9 +20,14 @@ Rules (do not change after the runs have started):
               fedprism_s2c; settings main, budget_3_6_12, k5; seeds 0-4 (15 runs per candidate); same score,
               no-collapse rule and TIE; tie order S2b, S2c, S2. --protocol s2b_k5: the same without S2c (used if the
               pre-registered hypothesis H is not supported by the diagnosis). Supersedes --protocol s2b.
-  --protocol prism_d_beta | prism_d_beta_s2b (pre-registered 2026-12-14, docs/PRISM.md "FedPRISM-D"): beta grid
+  --protocol prism_d_beta | prism_d_beta_s2b | prism_d_beta_s2j (pre-registered 2026-12-14, docs/PRISM.md "FedPRISM-D"): beta grid
               0 / .25 / .5 / .75 / .9 on the S2 or the S2b base (the S2 vs S2b winner) at sweep_E5, seed 0; same
               score and no-collapse rule; ties go to the smaller beta
+  --protocol s2j (pre-registered 2026-12-14, docs/PRISM.md "S2j", the last method change): S2j alone on main,
+              budget_3_6_12, k5, seeds 0-4; the existing S2 and S2b runs of the same (setting, seed) are reused for
+              comparison only. ACCEPT S2j only if it has no collapse (rule above) AND its pooled val >= max(pooled val
+              of S2, pooled val of S2b) (no tie margin). Otherwise FedPRISM := S2 for the paper and budget / k5 are
+              reported as limitations.
   refusal     any missing or incomplete run, missing val accuracy or val_stats, or a (setting, seed) group whose
               candidates ran on different GPU types: no choice is printed (exit code 2)
 """
@@ -38,9 +43,10 @@ from cp10_runs import load_runs  # noqa: E402
 CANDIDATES = ['fedprism_kalman_v1', 'fedprism_s1', 'fedprism_s2', 'fedprism_nokalman', 'fedprism_nokalman_step055']
 SETTINGS = ['main', 'budget_3_6_12']
 SIMPLICITY = ['fedprism_nokalman', 'fedprism_nokalman_step055', 'fedprism_s1', 'fedprism_s2b', 'fedprism_s2c',
-              'fedprism_s2', 'fedprism_kalman_v1',
+              'fedprism_s2', 'fedprism_s2j', 'fedprism_kalman_v1',
               'fedprism_d_b025', 'fedprism_d_b05', 'fedprism_d_b075', 'fedprism_d_b09',   # beta = 0 is the plain arm
-              'fedprism_s2b_d_b025', 'fedprism_s2b_d_b05', 'fedprism_s2b_d_b075', 'fedprism_s2b_d_b09']
+              'fedprism_s2b_d_b025', 'fedprism_s2b_d_b05', 'fedprism_s2b_d_b075', 'fedprism_s2b_d_b09',
+              'fedprism_s2j_d_b025', 'fedprism_s2j_d_b05', 'fedprism_s2j_d_b075', 'fedprism_s2j_d_b09']
 PROTOCOLS = {   # name: (candidates, seeds, settings)
     'cp10d': (CANDIDATES, [0, 1, 2], SETTINGS),
     's2b': (['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4], SETTINGS),                     # 0012, superseded
@@ -52,7 +58,10 @@ PROTOCOLS = {   # name: (candidates, seeds, settings)
                      [0], ['sweep_E5']),
     'prism_d_beta_s2b': (['fedprism_s2b', 'fedprism_s2b_d_b025', 'fedprism_s2b_d_b05', 'fedprism_s2b_d_b075',
                           'fedprism_s2b_d_b09'], [0], ['sweep_E5']),
+    'prism_d_beta_s2j': (['fedprism_s2j', 'fedprism_s2j_d_b025', 'fedprism_s2j_d_b05', 'fedprism_s2j_d_b075',
+                          'fedprism_s2j_d_b09'], [0], ['sweep_E5']),   # 0020: used if S2j is accepted
 }
+S2J_PROTOCOL = (['fedprism_s2j'], ['fedprism_s2', 'fedprism_s2b'], [0, 1, 2, 3, 4], ['main', 'budget_3_6_12', 'k5'])
 TIE = 0.001
 COLLAPSE_AFTER = 2
 
@@ -116,13 +125,77 @@ def select(runs, seeds, n_rounds, out=print, candidates=None, settings=None):
     return best
 
 
+def accept_s2j(runs, seeds, n_rounds, out=print):
+    """--protocol s2j. Returns 'fedprism_s2j' (accepted), 'fedprism_s2' (rejected: S2 for the paper) or None
+    (refused: missing / incomplete runs or a device-model mix)."""
+    (cand,), refs, _, settings = S2J_PROTOCOL
+    arms = [cand] + refs
+    problems, rows, collapse = [], {}, []
+    for s in settings:
+        for k in seeds:
+            gpus = set()
+            for a in arms:
+                r = runs.get((s, a, k))
+                if r is None:
+                    problems.append(f'MISSING {s}/{a}/seed {k}')
+                    continue
+                if r['n_rounds'] < n_rounds:
+                    problems.append(f'INCOMPLETE {s}/{a}/seed {k}: {r["n_rounds"]} of {n_rounds} rounds')
+                    continue
+                v = last10(r['ev'], 'val_acc')
+                if v is None:
+                    problems.append(f'NO VAL {s}/{a}/seed {k}')
+                    continue
+                if a == cand:
+                    if not any(e.get('val_stats') for e in r['ev']):
+                        problems.append(f'NO val_stats {s}/{a}/seed {k} (collapse cannot be checked)')
+                    collapse.extend(f'{s}/seed {k}/round {t}' for t in collapsed_rounds(r['ev']))
+                rows[(s, a, k)] = v
+                gpus.add(r['gpu'])
+            gpus.discard(None)
+            if len(gpus) > 1:
+                problems.append(f'GPU MIX {s}/seed {k}: {sorted(gpus)}')
+    for p in problems:
+        out('REFUSED: ' + p)
+    if problems:
+        return None
+    pooled = {a: float(np.mean([rows[(s, a, k)] for s in settings for k in seeds])) for a in arms}
+    out(f'{"arm":16s} ' + ' '.join(f'{s[:6]}/s{k}' for s in settings for k in seeds) + '   pooled')
+    for a in arms:
+        out(f'{a:16s} ' + ' '.join(f'{rows[(s, a, k)]:9.4f}' for s in settings for k in seeds) + f'   {pooled[a]:.4f}')
+    bar = max(pooled[a] for a in refs)
+    c1 = not collapse
+    c2 = pooled[cand] >= bar
+    out(f'no collapse: {"yes" if c1 else "NO, " + str(len(collapse)) + " round(s): " + ", ".join(collapse[:5])}')
+    out(f'pooled val {pooled[cand]:.4f} >= max(S2, S2b) {bar:.4f}: {"yes" if c2 else "NO"}')
+    if c1 and c2:
+        out('ACCEPTED: fedprism_s2j is FedPRISM (frozen; confirmation on fresh seeds 5-9)')
+        return cand
+    out('REJECTED: S2j is not accepted. FedPRISM := fedprism_s2 for the paper; budget_3_6_12 and k5 are reported '
+        'as limitations (frozen; confirmation on fresh seeds 5-9)')
+    return 'fedprism_s2'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('paths', nargs='+')
     ap.add_argument('--rounds', type=int, default=100)
-    ap.add_argument('--protocol', choices=sorted(PROTOCOLS), default='cp10d')
+    ap.add_argument('--protocol', choices=sorted(PROTOCOLS) + ['s2j'], default='cp10d')
     ap.add_argument('--seeds', type=int, nargs='+', default=None, help="default: the protocol's seeds")
     a = ap.parse_args()
+    if a.protocol == 's2j':
+        cands, refs, seeds, settings = S2J_PROTOCOL
+        seeds = a.seeds if a.seeds is not None else seeds
+        runs = load_runs(a.paths)
+        if accept_s2j(runs, seeds, a.rounds) is None:
+            sys.exit(2)
+        print('\nTest accuracy (mean of the last 10 rounds), reported AFTER the decision, not used for it:')
+        for s in settings:
+            for c in cands + refs:
+                t = [last10(runs[(s, c, k)]['ev'], 'test_acc') for k in seeds]
+                t = [x for x in t if x is not None]
+                print(f'  {s:14s} {c:16s} ' + (f'{np.mean(t):.4f} +- {np.std(t):.4f} (n={len(t)})' if t else 'n/a'))
+        return
     cands, seeds, settings = PROTOCOLS[a.protocol]
     a.seeds = a.seeds if a.seeds is not None else seeds
     runs = load_runs(a.paths)

@@ -1,0 +1,9 @@
+_base_ : ['./setting.yaml']
+# Arm: S2j (CP-10d 0020, the last pre-registered method change, docs/PRISM.md "S2j"): identical to S2 when the gate
+# is open; when the gate is closed, positive-part James-Stein shrinkage of the estimate toward the same round's
+# Eq. 3 average (no new constant).
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2j
+weighting: uniform

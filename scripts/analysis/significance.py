@@ -19,6 +19,9 @@ Secondary claims (each with the same rules, Holm across settings within the clai
   (ii)  FedPRISM vs fedprism_nokalman (value of the temporal stage);
   (iii) FedPRISM vs fedhello_fedavgm_m05 and vs fedhello_fedavgm_m09;
   (iv)  FedPRISM vs FedHera and Fed-PLoRA arms, when such runs exist (arm names starting 'fedhera' / 'fedplora').
+Confirmation (CP-10d 0020, docs/PRISM.md "S2j"): after the S2j decision FedPRISM is frozen, and every final claim
+is run on fresh seeds 5-9; the bar above applies to those runs only (--confirmation --fedprism <frozen arm>).
+Seeds 0-4 are development results.
 Power: from the MEASURED SD of paired differences per setting, the smallest margin detectable with 80% power by
 the one-sided paired t-test at N_PLAN (5) seeds, at alpha 0.05 and at the Holm first-step alpha 0.05/4.
 """
@@ -39,6 +42,7 @@ BOOT = 10000
 BOOT_SEED = 0
 PRIMARY_SETTINGS = ['main', 'budget_3_6_12', 'k5', 'r500']
 REFERENCE = 'fedhello'
+CONFIRMATION_SEEDS = [5, 6, 7, 8, 9]   # CP-10d 0020: fresh seeds no selection used; the claims are made on these only
 
 
 # ---------------------------------------------------------------------------------------------- statistics
@@ -194,15 +198,16 @@ def claim(by_setting, arm, ref, settings=PRIMARY_SETTINGS):
     return rows, pooled, skipped
 
 
-def comparisons(by_setting):
+def comparisons(by_setting, fp=None):
+    fp = fp or FEDPRISM
     arms = {a for R in by_setting.values() for a, _ in R}
-    out = [('PRIMARY', FEDPRISM, REFERENCE),
-           ('secondary (ii) temporal stage', FEDPRISM, 'fedprism_nokalman'),
-           ('secondary (iii) FedAvgM', FEDPRISM, 'fedhello_fedavgm_m05'),
-           ('secondary (iii) FedAvgM', FEDPRISM, 'fedhello_fedavgm_m09')]
+    out = [('PRIMARY', fp, REFERENCE),
+           ('secondary (ii) temporal stage', fp, 'fedprism_nokalman'),
+           ('secondary (iii) FedAvgM', fp, 'fedhello_fedavgm_m05'),
+           ('secondary (iii) FedAvgM', fp, 'fedhello_fedavgm_m09')]
     for a in sorted(arms):
-        if a.startswith('fedhera') or a.startswith('fedplora'):
-            out.append(('secondary (iv) other baselines', FEDPRISM, a))
+        if (a.startswith('fedhera') or a.startswith('fedplora')) and 'prismagg' not in a:
+            out.append(('secondary (iv) other baselines', fp, a))
     return out
 
 
@@ -210,12 +215,13 @@ def _f(x, fmt='+.4f'):
     return '-' if x is None else format(x, fmt)
 
 
-def report(by_setting, out=print):
+def report(by_setting, out=print, fp=None):
+    fp = fp or FEDPRISM
     out(f'\n################ significance (pre-registered, docs/PRISM.md): margin >= {MARGIN:.3f}, one-sided paired '
         f't-test p_holm < {ALPHA} (Holm across {", ".join(PRIMARY_SETTINGS)}), bootstrap 95% CI lower bound > 0')
-    out(f'  FedPRISM = {FEDPRISM}; endpoint: test accuracy, mean of the last 10 rounds; pairs by (setting, seed)')
+    out(f'  FedPRISM = {fp}; endpoint: test accuracy, mean of the last 10 rounds; pairs by (setting, seed)')
     results = {}
-    for label, arm, ref in comparisons(by_setting):
+    for label, arm, ref in comparisons(by_setting, fp):
         rows, pooled, skipped = claim(by_setting, arm, ref)
         results[(arm, ref)] = (rows, pooled)
         out(f'  -- {label}: {arm} - {ref}')
@@ -235,7 +241,8 @@ def report(by_setting, out=print):
     return results
 
 
-def power_report(by_setting, out=print):
+def power_report(by_setting, out=print, fp=None):
+    FEDPRISM = fp or globals()['FEDPRISM']
     """Measured SD of paired differences per setting and comparison, and the minimum detectable margin at N_PLAN."""
     out(f'\n################ power: minimum margin detectable with {POWER:.0%} power, one-sided paired t-test, '
         f'{N_PLAN} seeds (alpha {ALPHA} and Holm first step {ALPHA / len(PRIMARY_SETTINGS):.4f})')
@@ -259,9 +266,11 @@ def power_report(by_setting, out=print):
     return rows
 
 
-def by_setting_of(runs):
+def by_setting_of(runs, seeds=None):
     by = {}
     for (s, a, k), r in runs.items():
+        if seeds is not None and k not in seeds:
+            continue
         by.setdefault(s, {})[(a, k)] = r
     return by
 
@@ -270,11 +279,24 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('paths', nargs='+')
     ap.add_argument('--power-only', action='store_true')
+    ap.add_argument('--fedprism', default=FEDPRISM, help='the frozen FedPRISM arm (default %(default)s)')
+    ap.add_argument('--seeds', type=int, nargs='+', default=None, help='only these seeds (default: all)')
+    ap.add_argument('--confirmation', action='store_true',
+                    help='the pre-registered confirmation (docs/PRISM.md "S2j"): fresh seeds 5-9 only; the claims')
     a = ap.parse_args()
-    by = by_setting_of(load_runs(a.paths, verbose=False))
+    seeds = CONFIRMATION_SEEDS if a.confirmation else a.seeds
+    if a.confirmation and a.seeds is not None and sorted(a.seeds) != CONFIRMATION_SEEDS:
+        ap.error('--confirmation uses seeds 5-9 only')
+    by = by_setting_of(load_runs(a.paths, verbose=False), seeds)
+    if a.confirmation:
+        print(f'CONFIRMATION (pre-registered): seeds {CONFIRMATION_SEEDS} only, FedPRISM = {a.fedprism}; seeds 0-4 are '
+              'development results and are not used here.')
+    elif seeds is None:
+        print('NOTE: all seeds pooled. The pre-registered significance bar applies to the confirmation runs only '
+              '(--confirmation); other output is development / descriptive.')
     if not a.power_only:
-        report(by)
-    power_report(by)
+        report(by, fp=a.fedprism)
+    power_report(by, fp=a.fedprism)
 
 
 if __name__ == '__main__':

@@ -8,9 +8,9 @@ Usage:
   python scripts/analysis/drift_sweep.py report log/ --base s2b --beta 05 [--seeds 0]
 
 Arms (per E in 1, 3, 5, 7; settings sweep_E<E>, drift metrics on): fedhello; fedhera_m1 (FedHera port, matched
-upload); FedPRISM = the base chosen by `select_cp10.py --protocol s2b_k5` (S2: config fedprism, counted as
-fedprism_s2; S2b: fedprism_s2b); FedPRISM-D = that base's D arm with the beta chosen by `--protocol prism_d_beta`
-(or prism_d_beta_s2b). --with-prismagg adds FedHera + PRISM aggregation on the same base (secondary).
+upload); FedPRISM = the frozen base (`select_cp10.py --protocol s2j`: S2j if accepted, else S2; S2: config
+fedprism, counted as fedprism_s2); FedPRISM-D = that base's D arm with the beta chosen by `--protocol prism_d_beta`
+(prism_d_beta_s2b, prism_d_beta_s2j). --with-prismagg adds FedHera + PRISM aggregation on the same base (secondary).
 Every number is read from the logs. Seed 0 only (the pre-registered sweep): no effect size and no significance is
 claimed; every statement printed is descriptive. rel_drift_* are descriptive only, with the bias stated (the oracle
 is the uncorrected client: any client-side correction, FedPRISM-D's included, raises it by construction; for
@@ -33,8 +33,8 @@ BETAS = ('025', '05', '075', '09')
 
 def arm_names(base, beta, with_prismagg=False):
     """[(config arm, arm as counted in the logs, role)]."""
-    if base not in ('s2', 's2b'):
-        raise ValueError("--base must be s2 or s2b")
+    if base not in ('s2', 's2b', 's2j'):
+        raise ValueError("--base must be s2, s2b or s2j")
     if beta not in BETAS:
         raise ValueError(f'--beta must be one of {BETAS}')
     if base == 's2':
@@ -43,9 +43,9 @@ def arm_names(base, beta, with_prismagg=False):
         pa = 'fedhera_prismagg_m1'
     else:
         out = [('fedhello', 'fedhello', 'fedhello'), ('fedhera_m1', 'fedhera_m1', 'FedHera'),
-               ('fedprism_s2b', 'fedprism_s2b', 'FedPRISM'),
-               (f'fedprism_s2b_d_b{beta}', f'fedprism_s2b_d_b{beta}', 'FedPRISM-D')]
-        pa = 'fedhera_prismagg_s2b_m1'
+               (f'fedprism_{base}', f'fedprism_{base}', 'FedPRISM'),
+               (f'fedprism_{base}_d_b{beta}', f'fedprism_{base}_d_b{beta}', 'FedPRISM-D')]
+        pa = f'fedhera_prismagg_{base}_m1'
     if with_prismagg:
         out.append((pa, pa, 'FedHera+PRISM-agg'))
     return out
@@ -143,7 +143,7 @@ def main():
         p = sub.add_parser(name)
         if name == 'report':
             p.add_argument('paths', nargs='+')
-        p.add_argument('--base', required=True, choices=('s2', 's2b'))
+        p.add_argument('--base', required=True, choices=('s2', 's2b', 's2j'))
         p.add_argument('--beta', required=True, choices=BETAS)
         p.add_argument('--seeds', nargs='+', type=int, default=[0])
         p.add_argument('--with-prismagg', action='store_true')

@@ -1,0 +1,3 @@
+_base_ : ['./cp10_fedprism_s2j.yaml']
+# Ablation (CP-10d 0016) on the S2j base (0020): S2j plus SCAFFOLD (option II) with HT-weighted server control.
+prism_d_mode: scaffold

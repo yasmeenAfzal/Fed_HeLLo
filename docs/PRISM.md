@@ -884,3 +884,70 @@ setting (with fedhera_m1, which trains all 12 layers) before packing; without me
 uses its flagged 03:00:00 default.
 **Report.** `python scripts/analysis/drift_sweep.py report log/ --base <s2|s2b> --beta <025|05|075|09>`; plots with
 `plot_drift.py log/ --settings sweep_E1 sweep_E3 sweep_E5 sweep_E7`.
+
+## S2/S2b selection result and S2j, the last method change (2026-12-14, patch 0020; pre-registered before any S2j run)
+
+### Selection result (`select_cp10.py --protocol s2b_k5`), recorded verbatim
+"NO ELIGIBLE CANDIDATE under the pre-registered no-collapse rule (S2: 9 collapse rounds, budget s4 / k5 s3; S2b: 1,
+k5 s1 round 3). Record this verbatim; do not relax the rule." The rule is not relaxed.
+
+### Exploratory reading (EXPLORATORY, not confirmatory; read after the selection output)
+- S2's closed-gate fallback (S1) shrinks toward ZERO, which stalls learning when a layer has few contributors
+  (budget s4 val 0.10, k5 s3 val 0.19).
+- S2b applies the raw noisy estimate: on main it is 3.2 points below S2 (mean val 0.513 vs 0.546).
+- k5 s1 also fails for fedprism_nokalman (0.21), while fedhello reaches 0.38.
+
+### S2j (definition, fixed now; this is the LAST method change)
+- Gate open: as S2 / S2b (the temporal Kalman stage, the same t-gate on cos(z_t, z_t-1), same constants).
+- Gate closed: positive-part James-Stein shrinkage of the layer's HT/Hajek blend estimate z = wf . D toward the SAME
+  round's Eq. 3 average e3 = w3 . D (Fed-HeLLo's equal average of the uploaded updates of that layer; w3 = omega /
+  sum omega, uniform under `weighting: uniform`):
+  x = e3 + max(0, 1 - v / ||z - e3||^2) (z - e3),  v = sigma2 * sum_i (wf_i - w3_i)^2,
+  where sigma2 is the per-client dispersion EMA that lambda_star already uses (per tier once observed, else pooled),
+  so v is the variance (trace) of z - e3 = (wf - w3) . D under independent clients with that dispersion. No new
+  constant. Code: `utils/prism.py: s2j_factor`, `PrismLayerState(stage2='s2j')`; flag `prism_stage2: s2j`; logged
+  per layer: s2j_factor, s2j_var (layers.jsonl), mean_s2j_factor (rounds.jsonl).
+- Nesting. Factor 1 gives z, the plain estimate (S2b's closed output). Factor 0 gives e3, Eq. 3 (Fed-HeLLo's
+  average). When wf = w3 (lambda* = 0, one contributor, or equal inclusion probabilities), z = e3 and S2j applies
+  Eq. 3 exactly. S1 is the same positive-part James-Stein form with target 0 (and the variance of z):
+  S1 = 0 + max(0, 1 - v_z / ||z - 0||^2) (z - 0). S2j only changes the target, from 0 to e3, and the variance to the
+  one of the shrunk component z - e3.
+- Why it addresses both failure modes (a hypothesis, not a guarantee):
+  (1) S2's stall: S1 sends a noisy layer update to zero; S2j's floor is e3, so a noise-dominated round still applies
+  Fed-HeLLo's average instead of nothing.
+  (2) S2b's noise: S2b applies z including its noisy reweighting component z - e3; S2j shrinks exactly that component,
+  to zero when ||z - e3||^2 <= v (the reweighting is not distinguishable from noise).
+  Limits, stated now: James-Stein dominance holds for Gaussian noise with known variance in dimension >= 3; here
+  sigma2 is an EMA estimate and client deltas are not Gaussian. The open-gate (Kalman) rounds and the PRISM
+  allocation are unchanged, so S2j cannot remove a collapse that comes from them; k5 s1 also fails without the
+  Kalman stage (nokalman 0.21).
+- Tests: tests/test_cp10d_s2j.py (formula, limits, nesting, open gate = S2, a closed gate that S1 sends to zero is
+  not zero under S2j, tiny engine run).
+
+### S2j decision (`select_cp10.py --protocol s2j`)
+S2j alone on main, budget_3_6_12, k5, seeds 0-4, 100 rounds; the existing S2 and S2b runs of the same (setting,
+seed) are reused for comparison only, and must be on the same device model (the planner keeps each group's model).
+Score as before: mean val accuracy of the last 10 rounds, pooled over the 15 runs. ACCEPT S2j only if
+(a) no collapse (no evaluated round > 2 with one predicted class, the unchanged rule) AND
+(b) pooled val(S2j) >= max(pooled val(S2), pooled val(S2b)), no tie margin.
+Otherwise FedPRISM := S2 for the paper (config `fedprism`, counted as fedprism_s2), and budget_3_6_12 and k5 are
+reported as limitations. The decision is printed before any test accuracy. Missing / incomplete runs or a device
+mix: no decision (exit 2).
+
+### Confirmation on fresh seeds (after the decision; FedPRISM frozen)
+Every final claim is run on seeds 5-9, which no selection used: settings main, budget_3_6_12, k5, r500; arms
+fedhello, fedhello_fedavgm_m05, fedhello_fedavgm_m09, the frozen FedPRISM, fedhera_m1, fedhera_m2. The pre-registered
+significance bar (margin >= 0.010, one-sided paired t with Holm across the four settings, bootstrap CI > 0; FedAvgM
+and FedHera as secondary claims with the same rules) applies to these runs only:
+`significance.py log/ --confirmation --fedprism <fedprism_s2j | fedprism_s2>`. Results on seeds 0-4 are reported as
+development results. Open point, not decided here: the FedPRISM-D check (seeds 1-3) and the drift sweep (seed 0) are
+development / descriptive; a FedPRISM-D claim in the paper would need its own fresh-seed confirmation.
+
+### Commands (planner only; nothing submitted from here)
+1. S2j runs (15; each group keeps the device model of its S2 / S2b runs):
+   `python scripts/analysis/plan_cp10_hours.py --groups main:0,1,2,3,4 budget_3_6_12:0,1,2,3,4 k5:0,1,2,3,4 --arms fedprism_s2j --pack --measured log/`
+2. Decision: `python scripts/analysis/select_cp10.py log/ --protocol s2j`
+3. Confirmation, with F = fedprism_s2j if accepted, else fedprism (S2):
+   `python scripts/analysis/plan_cp10_hours.py --groups main:5,6,7,8,9 budget_3_6_12:5,6,7,8,9 k5:5,6,7,8,9 r500:5,6,7,8,9 --arms fedhello:fedhello_fedavgm_m05:fedhello_fedavgm_m09:F:fedhera_m1:fedhera_m2 --pack --measured log/`
+   FedHera has no measured time or memory yet: run `fedhera_smoke` and `cp10_memcheck` with fedhera_m1 before
+   packing it with another arm; the planner flags unmeasured arms with its 03:00:00 default.

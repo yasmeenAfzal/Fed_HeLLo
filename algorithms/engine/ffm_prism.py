@@ -32,8 +32,9 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    evaluation schedule cannot change training (default off: the equivalence path is unchanged)
   prism_stage2     none (default: current behaviour) | s1 (within-round shrinkage, needs prism_kalman false) |
                    s2 (correlation-gated Kalman stage, needs prism_kalman true; closed gate -> S1) |
-                   s2b (as s2, but a closed gate applies the plain estimate, i.e. the no-Kalman update);
-                   CP-10d, see docs/PRISM.md
+                   s2b (as s2, but a closed gate applies the plain estimate, i.e. the no-Kalman update) |
+                   s2j (as s2, but a closed gate applies positive-part James-Stein shrinkage of the estimate toward
+                   the same round's Eq. 3 average, CP-10d 0020); CP-10d, see docs/PRISM.md
   prism_d_mode     none (default) | mime (FedPRISM-D: Mime-Lite-style local step along the server's last applied
                    per-layer update, norm-matched, weight prism_d_beta; download only) | scaffold (ablation: SCAFFOLD
                    with HT-weighted server control); utils/prism_d.py, CP-10d 0016
@@ -161,11 +162,11 @@ def _cfg(args):
         raise ValueError(c['prism_schedule'])
     if c['prism_stage2'] in ('none', 'None', ''):
         c['prism_stage2'] = None
-    if c['prism_stage2'] not in (None, 's1', 's2', 's2b'):
-        raise ValueError(f"prism_stage2 must be none, s1, s2 or s2b, got {c['prism_stage2']}")
+    if c['prism_stage2'] not in (None, 's1', 's2', 's2b', 's2j'):
+        raise ValueError(f"prism_stage2 must be none, s1, s2, s2b or s2j, got {c['prism_stage2']}")
     if c['prism_stage2'] == 's1' and c['prism_kalman']:
         raise ValueError('prism_stage2 s1 replaces the Kalman stage: set prism_kalman false')
-    if c['prism_stage2'] in ('s2', 's2b') and not c['prism_kalman']:
+    if c['prism_stage2'] in ('s2', 's2b', 's2j') and not c['prism_kalman']:
         raise ValueError(f"prism_stage2 {c['prism_stage2']} gates the Kalman stage: set prism_kalman true")
     if c['prism_ess_guard'] and (c['prism_stage2'] != 's2b' or c['prism_agg'] != 'adaptive'):
         raise ValueError('prism_ess_guard (S2c) needs prism_stage2 s2b and prism_agg adaptive')
@@ -571,6 +572,7 @@ def ffm_prism(args):
             'mean_rel_drift_all': None if drift_row is None else drift_row['mean_rel_drift_all'],
             'mean_s1_factor': _mean_of(diag, 's1_factor'),
             'frac_s2_gate_open': _frac_true(diag, 's2_gate'),
+            'mean_s2j_factor': _mean_of(diag, 's2j_factor'),
             'head_change_norm': head_change,
             'prism_d': None if corr.mode == 'none' else {
                 'mode': corr.mode, 'beta': corr.beta, 'bytes_down_extra': corr.bytes_down,
@@ -599,6 +601,7 @@ def ffm_prism(args):
                 'sigma_per_tier_updated': d.get('sigma_per_tier_updated'),
                 's1_factor': d.get('s1_factor'), 's1_var': d.get('s1_var'), 's2_gate': d.get('s2_gate'),
                 's2_t': d.get('s2_t'), 's2_n': d.get('s2_n'), 's2_applied': d.get('s2_applied'),
+                's2j_factor': d.get('s2j_factor'), 's2j_var': d.get('s2j_var'),
                 # CP-10d 0013, logging only: blend weights of A (Kish ESS of the final / Hajek / Eq. 3 weights,
                 # largest final weight), lambda_star's relative guard, and the S2c ESS guard
                 'w_max': d.get('w_max'), 'ess_f': d.get('ess_f'), 'ess_h': d.get('ess_h'), 'ess_3': d.get('ess_3'),

@@ -23,7 +23,7 @@ import torch
 __all__ = [
     'make_generator', 'as_f64', 'ema', 'ScoreEMA', 'water_fill', 'systematic_pps', 'allocate_client',
     'successive_sampling_pi', 'blend_weights', 'pooled_dispersion', 'tier_dispersion', 'bias_observation',
-    'lambda_star', 'kalman_update', 'PrismLayerState', 'MODES',
+    'lambda_star', 'kalman_update', 'PrismLayerState', 'MODES', 's2j_factor', 'GATED',
 ]
 
 MODES = ('eq3', 'hajek', 'ht', 'adaptive')
@@ -305,6 +305,27 @@ def s2_gate(cos_hist: List[float], min_n: int = 5, alpha: float = 0.05) -> Tuple
     return t > crit, t
 
 
+GATED = ('s2', 's2b', 's2j')   # stages with the correlation t-gate on the Kalman carry-over
+
+
+def s2j_factor(z: torch.Tensor, e3: torch.Tensor, wf: np.ndarray, w3: np.ndarray,
+               sigma2: Optional[float]) -> Tuple[float, Optional[float]]:
+    """S2j (CP-10d 0020): positive-part James-Stein factor for shrinking the estimate z = wf . D toward the same
+    round's Eq. 3 average e3 = w3 . D. The noise of z - e3 = (wf - w3) . D under the dispersion sigma2 (the per-client
+    variance trace already used by lambda_star) is v = sigma2 * sum (wf - w3)^2, so the factor is
+    max(0, 1 - v / ||z - e3||^2). No new constant. z == e3 (lambda 0, one contributor, or equal weights) gives
+    factor 1 and the output e3; no statistics yet (sigma2 None) gives factor 1 (the output is z, which then equals e3
+    because lambda is 0 before the first statistics). Returns (factor, v)."""
+    d = z - e3
+    d2 = float(d @ d)
+    if sigma2 is None:
+        return 1.0, None
+    v = float(sigma2) * float(np.sum((np.asarray(wf, dtype=np.float64) - np.asarray(w3, dtype=np.float64)) ** 2))
+    if d2 <= 0.0:
+        return 1.0, v
+    return max(0.0, 1.0 - v / d2), v
+
+
 # ---------------------------------------------------------------------------------------------- §1.4 + §1.5 E
 
 class PrismLayerState:
@@ -321,13 +342,13 @@ class PrismLayerState:
                  s2_window: int = 20, s2_min_n: int = 5, s2_alpha: float = 0.05, ess_guard: bool = False):
         if sigma_mode not in ('per_tier', 'pooled'):
             raise ValueError(sigma_mode)
-        if stage2 not in (None, 's1', 's2', 's2b'):
-            raise ValueError(f'stage2 must be None, s1, s2 or s2b, got {stage2}')
+        if stage2 not in (None, 's1', 's2', 's2b', 's2j'):
+            raise ValueError(f'stage2 must be None, s1, s2, s2b or s2j, got {stage2}')
         if stage2 == 's1' and kalman:
             raise ValueError('stage2 s1 replaces the Kalman stage: use it with kalman off')
         if ess_guard and stage2 != 's2b':
             raise ValueError('ess_guard (S2c) is defined on top of stage2 s2b')
-        if stage2 in ('s2', 's2b') and not kalman:
+        if stage2 in GATED and not kalman:
             raise ValueError(f'stage2 {stage2} gates the Kalman stage: use it with kalman on')
         self.stage2, self.s2_window, self.s2_min_n, self.s2_alpha = stage2, s2_window, s2_min_n, s2_alpha
         self.ess_guard = bool(ess_guard)          # CP-10d 0013 (S2c): adaptive blend uses Eq. 3 when ESS(wh) < 2
@@ -428,13 +449,20 @@ class PrismLayerState:
             out.update(s1_factor=shrink, s1_var=v_round)
             s1_out = A if shrink is None else shrink * A
         # closed-gate output: S2 applies the S1-shrunk update; S2b (CP-10d 0012) applies the plain estimate A
-        # (the no-Kalman update). s1_factor is still computed and logged for S2b, as a diagnostic only.
+        # (the no-Kalman update); S2j (CP-10d 0020) shrinks A toward the same round's Eq. 3 average.
+        # s1_factor is still computed and logged for S2b and S2j, as a diagnostic only.
         closed_out, closed_tag = (A, 'raw') if self.stage2 == 's2b' else (s1_out if self.stage2 else None, 's1')
+        if self.stage2 == 's2j':
+            e3 = torch.from_numpy(w3) @ D
+            s2l_j, _ = self._sigma2_for_lambda()
+            jf, jv = s2j_factor(A, e3, wf, w3, s2l_j)
+            closed_out, closed_tag = e3 + jf * (A - e3), 's2j'
+            out.update(s2j_factor=jf, s2j_var=jv, e3_norm=float(e3.norm()), z_minus_e3_norm=float((A - e3).norm()))
         if self.stage2 == 's1':
             out.update(applied_norm=float(s1_out.norm()))
             self.last = out
             return s1_out
-        if self.stage2 in ('s2', 's2b'):
+        if self.stage2 in GATED:
             if self.prev_z is not None and self.prev_z.shape == A.shape:
                 na, nb = float(A.norm()), float(self.prev_z.norm())
                 if na > 0 and nb > 0:
@@ -454,7 +482,7 @@ class PrismLayerState:
                 self.P = self.Q = self.Q_raw = R
                 self.kf_init = True
                 out.update(K=1.0, R=R, clip=False)
-            if self.stage2 in ('s2', 's2b') and not out['s2_gate']:
+            if self.stage2 in GATED and not out['s2_gate']:
                 out.update(applied_norm=float(closed_out.norm()), s2_applied=closed_tag)
                 self.last = out
                 return closed_out
@@ -471,7 +499,7 @@ class PrismLayerState:
         self.diag_x = x
         out.update(K=K, R=R, P=self.P, Q=self.Q, clip=clipped, Q_raw=self.Q_raw, x_norm=float(x.norm()),
                    applied_norm=float(applied.norm()), **diag_pre)
-        if self.stage2 in ('s2', 's2b'):
+        if self.stage2 in GATED:
             # the filter keeps running (x, P, Q stay current); its output is applied only when the gate is open
             out['s2_applied'] = 'kalman' if out['s2_gate'] else closed_tag
             if not out['s2_gate']:

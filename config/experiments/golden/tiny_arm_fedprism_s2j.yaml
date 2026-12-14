@@ -1,0 +1,4 @@
+_base_ : ['./tiny_arm_fedprism.yaml']
+# CP-10d 0020 test only: candidate S2j on the tiny config. With 4 rounds the gate has < 5 cosines and stays closed,
+# so every applied update is the James-Stein shrinkage of the estimate toward the same round's Eq. 3 average.
+prism_stage2: s2j

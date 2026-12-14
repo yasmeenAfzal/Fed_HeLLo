@@ -1,0 +1,5 @@
+_base_ : ['./cp10_fedprism_s2j.yaml']
+# Arm FedPRISM-D (CP-10d 0016, docs/PRISM.md "FedPRISM-D") on the S2j base (0020): S2j plus the
+# Mime-Lite-style local step along the server's last applied per-layer update, beta = 0.5 (grid point).
+prism_d_mode: mime
+prism_d_beta: 0.5
