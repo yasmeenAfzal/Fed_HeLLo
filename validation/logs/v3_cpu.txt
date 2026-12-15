@@ -1,0 +1,53 @@
+# V3 CPU, synthetic: 20 rounds, 4 layers, 6 clients, partial uploads, a round with no uploads (tests/test_validation_v3.py _synthetic)
+  single round   0: max |reference - code| over layers 1.146e-08 -> PASS
+  chain  round   0: max |reference - code| over layers 1.146e-08 -> PASS
+  single round   1: max |reference - code| over layers 2.096e-08 -> PASS
+  chain  round   1: max |reference - code| over layers 2.096e-08 -> PASS
+  single round   2: max |reference - code| over layers 3.500e-08 -> PASS
+  chain  round   2: max |reference - code| over layers 3.500e-08 -> PASS
+  single round   3: max |reference - code| over layers 0.000e+00 -> PASS
+  chain  round   3: max |reference - code| over layers 0.000e+00 -> PASS
+  single round   4: max |reference - code| over layers 4.210e-08 -> PASS
+  chain  round   4: max |reference - code| over layers 4.210e-08 -> PASS
+  single round   5: max |reference - code| over layers 7.083e-08 -> PASS
+  chain  round   5: max |reference - code| over layers 7.083e-08 -> PASS
+  single round   6: max |reference - code| over layers 5.697e-08 -> PASS
+  chain  round   6: max |reference - code| over layers 5.697e-08 -> PASS
+  single round   7: max |reference - code| over layers 6.767e-08 -> PASS
+  chain  round   7: max |reference - code| over layers 6.767e-08 -> PASS
+  single round   8: max |reference - code| over layers 1.245e-07 -> PASS
+  chain  round   8: max |reference - code| over layers 1.245e-07 -> PASS
+  single round   9: max |reference - code| over layers 1.042e-07 -> PASS
+  chain  round   9: max |reference - code| over layers 1.042e-07 -> PASS
+  single round  10: max |reference - code| over layers 1.181e-07 -> PASS
+  chain  round  10: max |reference - code| over layers 1.181e-07 -> PASS
+  single round  11: max |reference - code| over layers 1.221e-07 -> PASS
+  chain  round  11: max |reference - code| over layers 1.221e-07 -> PASS
+  single round  12: max |reference - code| over layers 1.038e-07 -> PASS
+  chain  round  12: max |reference - code| over layers 1.038e-07 -> PASS
+  single round  13: max |reference - code| over layers 1.225e-07 -> PASS
+  chain  round  13: max |reference - code| over layers 1.225e-07 -> PASS
+  single round  14: max |reference - code| over layers 1.325e-07 -> PASS
+  chain  round  14: max |reference - code| over layers 1.325e-07 -> PASS
+  single round  15: max |reference - code| over layers 1.416e-07 -> PASS
+  chain  round  15: max |reference - code| over layers 1.416e-07 -> PASS
+  single round  16: max |reference - code| over layers 1.207e-07 -> PASS
+  chain  round  16: max |reference - code| over layers 1.207e-07 -> PASS
+  single round  17: max |reference - code| over layers 1.247e-07 -> PASS
+  chain  round  17: max |reference - code| over layers 1.247e-07 -> PASS
+  single round  18: max |reference - code| over layers 1.899e-07 -> PASS
+  chain  round  18: max |reference - code| over layers 1.899e-07 -> PASS
+  single round  19: max |reference - code| over layers 2.260e-07 -> PASS
+  chain  round  19: max |reference - code| over layers 2.260e-07 -> PASS
+V3: 20 rounds, PASS
+
+# V3 CPU, tiny engine (offline wrapper), 4 rounds, dumps from main.py
+  single round   0: max |reference - code| over layers 1.109e-08 -> PASS
+  chain  round   0: max |reference - code| over layers 1.109e-08 -> PASS
+  single round   1: max |reference - code| over layers 1.777e-08 -> PASS
+  chain  round   1: max |reference - code| over layers 1.777e-08 -> PASS
+  single round   2: max |reference - code| over layers 1.661e-08 -> PASS
+  chain  round   2: max |reference - code| over layers 1.661e-08 -> PASS
+  single round   3: max |reference - code| over layers 1.465e-08 -> PASS
+  chain  round   3: max |reference - code| over layers 1.465e-08 -> PASS
+V3: 4 rounds, PASS

@@ -1,0 +1,12 @@
+# V7 CPU (tiny setup, offline wrapper): the same config and seed twice, 4 rounds
+rounds: 4 vs 4
+round 0: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+round 1: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+round 2: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+round 3: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+eval round 0: test_acc 0.0150 vs 0.0150 (|d| 0.0000)
+eval round 1: test_acc 0.0250 vs 0.0250 (|d| 0.0000)
+eval round 2: test_acc 0.0100 vs 0.0100 (|d| 0.0000)
+eval round 3: test_acc 0.0100 vs 0.0100 (|d| 0.0000)
+max |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00
+V7 DETERMINISM PASS (bit-identical)

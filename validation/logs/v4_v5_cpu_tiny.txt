@@ -1,0 +1,9 @@
+# V4/V5 CPU, tiny engine (offline wrapper), 4 rounds
+dir              dump           seed 0: K 36/36, P 36/36, Q 36/36, gate 48/48, applied_tag 36/36, applied_norm 48/48, lambda 48/48 -> PASS
+V4: 1 runs, 0 mismatches -> PASS
+  round 0: 4 clients, bytes_up 319488 (logged 319488), download (analytic, fp32 LoRA) 393216
+  round 1: 4 clients, bytes_up 270336 (logged 270336), download (analytic, fp32 LoRA) 393216
+  round 2: 4 clients, bytes_up 368640 (logged 368640), download (analytic, fp32 LoRA) 393216
+  round 3: 4 clients, bytes_up 344064 (logged 344064), download (analytic, fp32 LoRA) 393216
+  head_change_norm == 0 in all 4 logged rounds: True
+V5 invariants: PASS

@@ -308,6 +308,7 @@ def prism_average_lora(args, global_model, loc_updates, client_meta, state, roun
     s = len(loc_updates)
     if len(client_meta) != s:
         raise ValueError('client_meta must have one entry per update')
+    dump = _prism_dump_begin(global_model, loc_updates, client_meta, state, round_)   # validation V3, off by default
     omega_all = _prism_omega(state.weighting, [m['n'] for m in client_meta])
     pi_all = np.stack([np.asarray(m['pi'], dtype=np.float64) for m in client_meta]) if s else np.zeros((0, 0))
     tiers_all = np.asarray([m['tier'] for m in client_meta])
@@ -371,4 +372,47 @@ def prism_average_lora(args, global_model, loc_updates, client_meta, state, roun
         else:
             w = _prism_omega('samples', [client_meta[i]['n'] for i in up])
             global_model[k] = global_model[k].detach().cpu() + sum(float(wi) * loc_updates[i][k] for wi, i in zip(w, up))
+    _prism_dump_end(dump, global_model, state, diag)
     return global_model, diag
+
+
+# ---------------------------------------------------------------------------- validation dumps (CP-10d 0022, V3)
+def _prism_layer_state_dict(st):
+    return {'sigma2': st.sigma2, 'sigma2_tier': st.sigma2_tier, 'b': st.b,
+            'x': None if st.x is None else st.x.detach().cpu().numpy().copy(), 'P': st.P, 'Q': st.Q,
+            'Q_raw': st.Q_raw, 'init': bool(st.kf_init), 'cos_hist': list(st.cos_hist),
+            'prev_z': None if st.prev_z is None else st.prev_z.detach().cpu().numpy().copy()}
+
+
+def _prism_dump_begin(global_model, loc_updates, client_meta, state, round_):
+    """Copies of the inputs of one server step, when FEDPRISM_DUMP_DIR is set and the round is listed in
+    FEDPRISM_DUMP_ROUNDS (comma-separated; default 0,1,2,3,4). Reads tensors only: no RNG, no state change."""
+    import os
+    out = os.environ.get('FEDPRISM_DUMP_DIR')
+    rounds = [int(x) for x in os.environ.get('FEDPRISM_DUMP_ROUNDS', '0,1,2,3,4').split(',') if x.strip()]
+    if not out or round_ is None or int(round_) not in rounds:
+        return None
+    st0 = next(iter(state.states.values()))
+    return {'dir': out, 'round': int(round_),
+            'global_before': {k: v.detach().cpu().double().numpy().copy() for k, v in global_model.items()},
+            'uploads': [{k: v.detach().cpu().double().numpy().copy() for k, v in u.items()} for u in loc_updates],
+            'pi': [np.asarray(m['pi'], dtype=np.float64).copy() for m in client_meta],
+            'n': [int(m['n']) for m in client_meta], 'tiers': [int(m['tier']) for m in client_meta],
+            'layer_keys': {j: list(ks) for j, ks in state.layer_keys.items()}, 'head_keys': list(state.plain_keys),
+            'states_before': {j: _prism_layer_state_dict(st) for j, st in state.states.items()},
+            'cfg': {'weighting': state.weighting, 'mode': state.mode, 'kalman': state.kalman, 'stage2': state.stage2,
+                    'beta_agg': st0.beta_agg, 'kmin': st0.kmin, 'trust': st0.trust, 'rho': st0.rho,
+                    'per_tier': st0.sigma_mode == 'per_tier', 'window': st0.s2_window, 'min_n': st0.s2_min_n,
+                    'alpha': st0.s2_alpha, 'contributor_rule': state.contributor_rule}}
+
+
+def _prism_dump_end(dump, global_model, state, diag):
+    if dump is None:
+        return
+    import os
+    os.makedirs(dump['dir'], exist_ok=True)
+    dump['global_after'] = {k: v.detach().cpu().double().numpy().copy() for k, v in global_model.items()}
+    dump['states_after'] = {j: _prism_layer_state_dict(st) for j, st in state.states.items()}
+    dump['gate'] = {j: d.get('s2_gate') for j, d in diag.items()}
+    dump['lam'] = {j: d.get('lam') for j, d in diag.items()}
+    torch.save(dump, os.path.join(dump['dir'], f"server_round{dump['round']:03d}.pt"))

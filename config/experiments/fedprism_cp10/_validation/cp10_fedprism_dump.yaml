@@ -1,0 +1,5 @@
+_base_ : ['../confirm_main/cp10_fedprism.yaml']
+# VALIDATION ONLY (docs/VALIDATION.md V3-V5), never a result: FedPRISM (S2, frozen) on the confirmation main setting,
+# development seed 0 (no confirmation seed is used), 12 rounds; the server step of every round is dumped through
+# FEDPRISM_DUMP_DIR (set by scripts/sbatch/validation.sbatch). The leading _ keeps this folder out of every analysis.
+round: 12

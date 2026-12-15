@@ -1,0 +1,8 @@
+# V6c CPU (tiny setup, offline wrapper): run A = every-round test evaluation, run C = no evaluation at all; 4 rounds, seed 0
+rounds: 4 vs 4
+round 0: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+round 1: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+round 2: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+round 3: |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00 (48 tensors), same clients True -> IDENTICAL
+max |d train_loss| 0.000e+00, max |d LoRA| 0.000e+00
+V7 DETERMINISM PASS (bit-identical)

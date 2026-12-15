@@ -1,0 +1,36 @@
+# V8 on the sandbox checkout (working tree of patch 0022 before commit)
+base c9cdb5e: c9cdb5e Add Federated Fine-Tuning series to README
+current HEAD: 8fe2e76 CP-10d 0021: record the S2j decision (rejected; FedPRISM frozen as S2); confirmation plan on fresh seeds 5-9 (r500 5-7), no hold-out, every-round test: confirm_* settings with fedhello_original (unmodified original engine), fedhello_fixed, FedAvgM, FedHera M1/M2, FedPRISM S2; original-engine runs paired via a run_meta.json sidecar (logging only); significance.py --confirmation with the primary family S2 - fedhello_original and S2 - fedhello_fixed (working tree compared, uncommitted changes included)
+
+a) files on the original code path, git diff vs base:
+   algorithms/engine/ffm_fedavg_depthffm_fim.py  empty (identical)
+   algorithms/solver/local_solver.py             empty (identical)
+   test.py                                       empty (identical)
+   utils/data_pre_process.py                     empty (identical)
+   utils/model_utils.py                          empty (identical)
+   utils/log_utils.py                            empty (identical)
+   utils/fim_calculator.py                       empty (identical)
+   utils/noniid_patitioner.py                    empty (identical)
+   model/                                        empty (identical)
+
+b) algorithms/solver/global_aggregator.py:
+   base file is a prefix of the current file (append-only): True; 175 base lines, 243 lines appended
+   average                          source identical: True
+   average_lora                     source identical: True
+   average_lora_depthfl             source identical: True
+   weighted_average_lora_depthfl    source identical: True
+   importing the appended FedPRISM code leaves the numpy/torch/python RNG states unchanged: True
+
+c) main.py, diff vs base (added lines only?):
+   @@ -56,0 +57,5 @@ if __name__ == '__main__':
+   @@ -66,0 +72,21 @@ if __name__ == '__main__':
+   @@ -87,0 +114,12 @@ if __name__ == '__main__':
+   38 lines added, 0 base lines removed or changed
+
+d) resolved config of the original arm vs the Fed-HeLLo paper config it inherits from:
+   confirm_main: heterogeneous_group=['6/10', '3/10', '1/10'] (paper ['1/3', '1/3', '1/3']); round=100 (paper 500); plus 7 prism_*/fix_* keys (not read by the original engine)
+   confirm_budget_3_6_12: heterogeneous_group=['6/10', '3/10', '1/10'] (paper ['1/3', '1/3', '1/3']); heterogeneous_group0_lora=3 (paper 6); heterogeneous_group1_lora=6 (paper 9); round=100 (paper 500); plus 7 prism_*/fix_* keys (not read by the original engine)
+   confirm_k5: heterogeneous_group=['6/10', '3/10', '1/10'] (paper ['1/3', '1/3', '1/3']); num_selected_users=5 (paper 10); round=100 (paper 500); plus 7 prism_*/fix_* keys (not read by the original engine)
+   confirm_r500: heterogeneous_group=['6/10', '3/10', '1/10'] (paper ['1/3', '1/3', '1/3']); plus 7 prism_*/fix_* keys (not read by the original engine)
+
+V8: PASS (a: original-path files identical; b: aggregator append-only, original functions identical, import draws no RNG; c: main.py adds lines only)

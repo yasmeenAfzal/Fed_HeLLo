@@ -1,0 +1,6 @@
+_base_ : ['./cp10_fedprism_det.yaml']
+# VALIDATION ONLY (V6c): the same run with NO evaluation at all (no hold-out in this setting, and the sparse schedule
+# set so that no round is tested). Training must be bit-identical to cp10_fedprism_det.yaml.
+prism_eval_schedule: sparse
+prism_eval_test_every: 1000
+prism_eval_test_last: 0

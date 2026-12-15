@@ -66,6 +66,7 @@ from torch.utils.data import DataLoader
 from utils.data_pre_process import load_partition, DatasetSplit
 from utils.model_utils import model_setup
 from utils.fim_calculator import FIMCalculator
+from utils.prism_log import partition_sha256
 from utils.prism import make_generator, allocate_client, successive_sampling_pi
 from utils.prism_log import RunLogger
 from utils.prism_eval import prism_eval
@@ -328,6 +329,7 @@ def ffm_prism(args):
                  {'prism': cfg, 'slurm_partition': os.environ.get('SLURM_JOB_PARTITION'),
                   'slurm_array': os.environ.get('SLURM_ARRAY_JOB_ID'), 'slurm_task': os.environ.get('SLURM_ARRAY_TASK_ID'),
                   'n_i': n_true, 'tier': args.user_groupid_list, 'c_i': budgets,
+                  'partition_sha256': partition_sha256(dict_users),   # V6, logging only
                   'val_holdout': None if holdout_idx is None else
                   {'n': int(len(holdout_idx)), 'seed': VAL_HOLDOUT_SEED,
                    'sha256_indices': __import__('hashlib').sha256(np.asarray(holdout_idx, np.int64).tobytes()).hexdigest()}})

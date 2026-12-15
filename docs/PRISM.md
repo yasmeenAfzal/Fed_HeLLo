@@ -992,3 +992,59 @@ setting before submitting.
 **Planner** (prints the commands and the projected GPU-hour TOTAL from the measured runs in log/; with no measured
 run on a device model it uses the flagged 03:00:00 default, which is wrong for confirm_r500):
 `python scripts/analysis/plan_cp10_hours.py --groups confirm_main:5,6,7,8,9 confirm_budget_3_6_12:5,6,7,8,9 confirm_k5:5,6,7,8,9 confirm_r500:5,6,7 --arms fedprism:fedhello_original:fedhello_fixed:fedhello_fedavgm_m05:fedhello_fedavgm_m09:fedhera_m1:fedhera_m2 --pack --measured log/ --models L40S:RTX6000`
+
+## Frozen method specification: the FedPRISM (S2) server step (consolidated 2026-12-15, patch 0022)
+Consolidated, for the code validation (docs/VALIDATION.md V3, V9), from the FedPRISM spec PART 1 (§1.3-§1.5 D, E)
+and its recorded revisions (8: relative lambda* guard; 9: Kalman R from the pooled dispersion; 10 / 10.1: per-tier
+dispersion for lambda*, the default; 11: adaptive Q with clamp, scale-free EMA start) and the S2 decision above.
+Nothing here is a new rule; where the original spec text and a revision differ, the revision is stated.
+Notation per round t and layer j: S_t the selected clients; omega_i = 1 / |S_t| (`weighting: uniform`; n_i / sum n
+for `samples`); pi_ij the client's inclusion probability of layer j; the layer vector of a client is the
+concatenation of its lora_A and lora_B deltas (trained minus global) of the query and value modules of block j, in
+float64; C_j = clients that uploaded layer j (a client uploads all or none of a layer's tensors).
+1. |C_j| = 0: nothing is applied; if the Kalman state is initialised, P <- P + Q.
+2. Weights over C_j: w3_i = omega_i / sum_C omega; wh_i = (omega_i / pi_ij) / sum_C (omega / pi). A3 = sum w3 D,
+   AH = sum wh D.
+3. Statistics, only when |C_j| >= 2 (EMA with beta_agg = 0.9; the FIRST observation sets the value, no prior):
+   sigma2 <- EMA(sum_i ||D_i - mean D||^2 / (|C_j| - 1)) (pooled);
+   per tier (default): sigma2_tier <- EMA(sum over tiers of within-tier squared deviations / (|C_j| - number of
+   tiers present)), not updated when that denominator is < 1;
+   s2 = sigma2_tier if it has been observed, else the pooled sigma2;
+   b <- EMA(max(||AH - A3||^2 - s2 * sum (wh - w3)^2, 0)).
+4. Blend (adaptive): lambda = 0 before the first statistics; else
+   num = b + s2 (sum w3^2 - sum w3 wh), den = b + s2 sum (wh - w3)^2,
+   lambda = 0 if den <= 1e-12 (b + s2 sum (w3^2 + wh^2)) (relative guard), else clip(num / den, 0, 1).
+   wf = (1 - lambda) w3 + lambda wh; A = sum wf D (the measured update z).
+5. S1 value (closed gate): with |C_j| >= 2, v = (sum ||D_i - mean D||^2 / (|C_j| - 1)) * sum wf^2 (same round),
+   s1 = max(0, 1 - v / ||A||^2) (s1 = 1 if ||A|| = 0); S1 output = s1 A; with |C_j| < 2 the S1 output is A.
+6. Gate: if the previous round's A of this layer exists with the same shape and both norms are > 0, append
+   cos(A_t, A_t-1) to a history of at most the last 20 values; store A_t as the previous A. Open iff at least 5
+   values and the one-sided one-sample t statistic mean / (sd / sqrt n) (sd with ddof 1) exceeds the 0.95 quantile
+   of t with n - 1 df (sd = 0: open iff mean > 0).
+7. Kalman (prism_kalman true; kmin 0.2, trust 2.0, rho 0.05). State x (float32, the layer vector shape), P, Q, Q_raw.
+   Not yet initialised: if the pooled sigma2 exists, R = sigma2 * sum wf^2, x <- A, P = Q = Q_raw = R, initialised.
+   The output this round is the S1 output if the gate is closed, else A.
+   Initialised: R = sigma2_pooled * sum wf^2 (revision 9); P_pred = P + Q; K = max(P_pred / (P_pred + R), kmin)
+   (K = 1 if P_pred + R <= 0); innov = A - x; x <- x + K innov; P <- (1 - K) P_pred;
+   Q_raw <- (1 - rho) Q_raw + rho (||innov||^2 - R - P_prev); Q = max(Q_raw, 1e-3 R);
+   Kalman output = x * min(1, trust ||A|| / max(||x||, 1e-12)); x is stored in float32 after the update.
+   Applied: Kalman output if the gate is open, else the S1 output. The filter runs in every round with |C_j| >= 1,
+   whatever the gate.
+8. Application: global LoRA tensors of layer j <- global + the applied vector (split back per tensor).
+   Classifier head (`modules_to_save`): plain average over the clients that uploaded it, pi = 1; in the default
+   regime no client uploads it, so it never changes.
+
+## Validation clarifications (2026-12-15, patch 0022; wording only, no method or protocol change, before any confirmation run)
+From the independent review (docs/VALIDATION.md V9; each describes what the code already did in every run):
+- Confirmation, "RNG-isolated": holds for every arm run through the fedprism and FedHera engines. fedhello_original is
+  the unmodified original code: its test evaluation and FIM pass draw from the training RNG, and its client schedule
+  is the global np.random stream, as in the published code. S2 - fedhello_original therefore measures FedPRISM plus
+  the original code's schedule, substring-freeze bug and RNG handling; S2 - fedhello_fixed isolates the method.
+- Confirmation, "fedhello_fixed (ablation)": describes the arm (Fed-HeLLo with the shared fixes); its comparison with
+  S2 is in the primary family as pre-registered.
+- Frozen spec item 6, "the previous round's A": the A of the last round in which the layer had contributors (a round
+  with no contributor leaves the stored A unchanged).
+- Frozen spec item 8, head: the engine never uploads the head into the FedPRISM aggregator; with aggregate_head false
+  (every confirmation arm) the head never changes; with aggregate_head true (E3 runs only) the engine applies the
+  sample-weighted FedAvg of patch 0008.
+- significance.py --confirmation also prints a pooled-over-settings row: it is not pre-registered and is not a claim.

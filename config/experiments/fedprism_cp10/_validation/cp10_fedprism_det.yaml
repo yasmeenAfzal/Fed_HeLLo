@@ -1,0 +1,5 @@
+_base_ : ['../confirm_main/cp10_fedprism.yaml']
+# VALIDATION ONLY (V7 determinism, V6c evaluation isolation): 5 rounds, test evaluated every round, global LoRA
+# tensors saved after each round (lora_r<t>.pt). Run twice on one device model: must be bit-identical.
+round: 5
+prism_save_lora: 5

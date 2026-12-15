@@ -80,3 +80,12 @@ class RunLogger:
         man.update(extra)
         with open(os.path.join(self.run_dir, 'run_manifest.json'), 'w') as f:
             json.dump(_clean(man), f, indent=1, sort_keys=True, default=str)
+
+
+def partition_sha256(dict_users) -> str:
+    """SHA-256 of the client partition (sorted sample indices per client, in client order). Logging only: reads the
+    partition, draws no random number (validation V6)."""
+    import hashlib
+    import json as _json
+    rows = [sorted(int(x) for x in dict_users[i]) for i in range(len(dict_users))]
+    return hashlib.sha256(_json.dumps(rows, separators=(',', ':')).encode()).hexdigest()

@@ -1,0 +1,22 @@
+# V6b CPU smoke run on FAKE data (offline wrapper, 200 random images per class): exercises the code path only; the real check runs in validation.sbatch
+saved split data/dataset/cifar100/cifar100_dict_users.pik (load_partition reads it if present, relative to the working directory): absent: the split is drawn per seed
+  confirm_main seed 5: client partition identical in all 7 arms: True
+  confirm_main seed 5: FIM proxy indices identical in all 7 arms: True
+  confirm_main seed 5: evaluation set size per arm [500]: identical True
+    dataset property: 0 training images (after FIM removal) equal a test image exactly
+    FIM proxy: 100 images; equal to a test image: 0; in a client's training data: 0; in the training split after removal: 0 (only possible through duplicate images)
+    FIM indices: 100 distinct of 100; training split 19900 images after their removal
+  confirm_k5 seed 5: client partition identical in all 7 arms: True
+  confirm_k5 seed 5: FIM proxy indices identical in all 7 arms: True
+  confirm_k5 seed 5: evaluation set size per arm [500]: identical True
+    dataset property: 0 training images (after FIM removal) equal a test image exactly
+    FIM proxy: 100 images; equal to a test image: 0; in a client's training data: 0; in the training split after removal: 0 (only possible through duplicate images)
+    FIM indices: 100 distinct of 100; training split 19900 images after their removal
+  main seed 0: client partition identical in all 3 arms: True
+  main seed 0: FIM proxy indices identical in all 3 arms: True
+  main seed 0: evaluation set size per arm [500]: identical True
+    dataset property: 0 training images (after FIM removal) equal a test image exactly
+    FIM proxy: 100 images; equal to a test image: 0; in a client's training data: 0; in the training split after removal: 0 (only possible through duplicate images)
+    FIM indices: 100 distinct of 100; training split 14900 images after their removal
+    validation hold-out: 5000 images; equal to a test image: 0; in a client's data: 0; equal to a FIM image: 0
+V6b split and leakage: PASS

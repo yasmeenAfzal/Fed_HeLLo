@@ -1,0 +1,4 @@
+_base_ : ['../confirm_main/cp10_fedhello_original.yaml']
+# VALIDATION ONLY (V8): the original Fed-HeLLo engine, 2 rounds, development seed 0: records that the arm runs through
+# algorithms/engine/ffm_fedavg_depthffm_fim.py on this device model (run_meta.json: seed, GPU, host, job).
+round: 2

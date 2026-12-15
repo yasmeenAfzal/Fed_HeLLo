@@ -1,0 +1,38 @@
+  V1a c= 3 uniform  k=10: N=100000, max |freq - pi| 0.0026, max |z| 1.91
+  V1a c= 3 uniform  k= 5: N=100000, max |freq - pi| 0.0024, max |z| 1.75
+  V1a c= 3 skewed   k=10: N=100000, max |freq - pi| 0.0020, max |z| 1.57
+  V1a c= 3 skewed   k= 5: N=100000, max |freq - pi| 0.0037, max |z| 2.75
+  V1a c= 3 gamma    k=10: N=100000, max |freq - pi| 0.0025, max |z| 2.10
+  V1a c= 3 gamma    k= 5: N=100000, max |freq - pi| 0.0027, max |z| 1.89
+  V1a c= 6 uniform  k=10: N=100000, max |freq - pi| 0.0017, max |z| 1.09
+  V1a c= 6 uniform  k= 5: N=100000, max |freq - pi| 0.0025, max |z| 1.61
+  V1a c= 6 skewed   k=10: N=100000, max |freq - pi| 0.0021, max |z| 1.31
+  V1a c= 6 skewed   k= 5: N=100000, max |freq - pi| 0.0033, max |z| 2.06
+  V1a c= 6 gamma    k=10: N=100000, max |freq - pi| 0.0022, max |z| 2.57
+  V1a c= 6 gamma    k= 5: N=100000, max |freq - pi| 0.0015, max |z| 1.77
+  V1a c= 9 uniform  k=10: N=100000, max |freq - pi| 0.0022, max |z| 1.57
+  V1a c= 9 uniform  k= 5: N=100000, max |freq - pi| 0.0016, max |z| 1.14
+  V1a c= 9 skewed   k=10: N=100000, max |freq - pi| 0.0024, max |z| 1.56
+  V1a c= 9 skewed   k= 5: N=100000, max |freq - pi| 0.0021, max |z| 2.09
+  V1a c= 9 gamma    k=10: N=100000, max |freq - pi| 0.0018, max |z| 1.26
+  V1a c= 9 gamma    k= 5: N=100000, max |freq - pi| 0.0020, max |z| 1.42
+  V1a c=12 uniform  k=10: N=100000, max |freq - pi| 0.0000, all pi = 1, always selected
+  V1a c=12 uniform  k= 5: N=100000, max |freq - pi| 0.0000, all pi = 1, always selected
+  V1a c=12 skewed   k=10: N=100000, max |freq - pi| 0.0000, all pi = 1, always selected
+  V1a c=12 skewed   k= 5: N=100000, max |freq - pi| 0.0000, all pi = 1, always selected
+  V1a c=12 gamma    k=10: N=100000, max |freq - pi| 0.0000, all pi = 1, always selected
+  V1a c=12 gamma    k= 5: N=100000, max |freq - pi| 0.0000, all pi = 1, always selected
+V1a inclusion probabilities: 190 checks with pi < 1, 0 outside 3 s.e. (chance allows <= 3), max |z| 2.75 -> PASS
+  V1b s=10: HT Hotelling per layer: min p 0.0755 (0 of 12 layers with p < 0.0027, chance allows <= 1) -> PASS; Hajek mean |bias| per layer 0.2296 (|T| per layer 0.868, n = 25000)
+  V1b s=40: HT Hotelling per layer: min p 0.2084 (0 of 12 layers with p < 0.0027, chance allows <= 1) -> PASS; Hajek mean |bias| per layer 0.0274 (|T| per layer 0.720, n = 10000)
+  V1b Hajek bias shrinks with more contributors: s 10 -> 40 ratio 8.39 -> PASS
+  V1b lambda* vs grid minimiser of MSE(lambda), 2000 cases: 0 failures -> PASS
+  V1c C=4 tiers=no  pooled  : mean 4.0032 vs target 4.0000 (z +0.48) -> PASS
+  V1c C=4 tiers=no  per_tier: mean 4.0092 vs target 4.0000 (z +0.81) -> PASS
+  V1c C=8 tiers=no  pooled  : mean 3.9979 vs target 4.0000 (z -0.48) -> PASS
+  V1c C=8 tiers=no  per_tier: mean 3.9968 vs target 4.0000 (z -0.63) -> PASS
+  V1c C=8 tiers=yes pooled  : mean 80.5654 vs target 80.5203 (z +1.73) -> PASS
+  V1c C=8 tiers=yes per_tier: mean 3.9975 vs target 4.0000 (z -0.50) -> PASS
+  V1c coverage of the 95% region from R = sigma2_EMA * sum wf^2: 0.9515 over 9980 rounds -> PASS
+V1: PASS
+rc=0
