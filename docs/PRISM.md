@@ -1048,3 +1048,32 @@ From the independent review (docs/VALIDATION.md V9; each describes what the code
   (every confirmation arm) the head never changes; with aggregate_head true (E3 runs only) the engine applies the
   sample-weighted FedAvg of patch 0008.
 - significance.py --confirmation also prints a pooled-over-settings row: it is not pre-registered and is not a claim.
+
+## FedPRISM-D on the S2 base: plan (2026-12-15, patch 0023; plan only, nothing submitted, nothing run)
+Status: an OPTIONAL extension of the frozen FedPRISM (S2). It does not change S2, the confirmation (seeds 5-9) or
+its claims. Order: after the code validation (V1-V9) passes; it may run alongside the confirmation but uses none of
+its seeds. Configs exist already (sweep_E1/E3/E5/E7 `cp10_fedprism_d_b{025,05,075,09}.yaml` = S2 + Mime-Lite-style
+local step, `prism_d_smoke`); no new config, flag or code is needed for D0-D3.
+**D0 smoke and memory (engineering, no result).** `prism_d_smoke`, 3 rounds, S2-base arms only
+(fedprism_d_b05, fedprism_scaffold), then `cp10_memcheck` on sweep_E5 (drift on doubles memory) before packing:
+`GPU=L40S SETTING=prism_d_smoke SEED=0 PACK=1 TIME=01:00:00 ARMS=fedprism_d_b05:fedprism_scaffold scripts/sbatch/submit_cp10.sh`
+**D1 beta (development; validation only).** sweep_E5 (E = 5), seed 0, arms fedprism (= S2, beta 0 point) and
+fedprism_d_b025 / b05 / b075 / b09. Choice: `python scripts/analysis/select_cp10.py log/ --protocol prism_d_beta`
+(pooled val last-10, no-collapse rule, ties to the smaller beta). If the S2 arm (beta = 0) is chosen, FedPRISM-D is
+switched off and D2-D4 do not run; this is reported as the result.
+Planner: `python scripts/analysis/plan_cp10_hours.py --groups sweep_E5:0 --arms fedprism:fedprism_d_b025:fedprism_d_b05:fedprism_d_b075:fedprism_d_b09 --pack --measured log/ --models L40S`
+**D2 success check (development; amended criterion of patch 0017, unchanged).** Chosen beta vs fedhello, sweep_E1
+and sweep_E5, seeds 1-3, one device model per (setting, seed): C1 lower global_drift, C2 no collapse in rounds 1-20,
+C3 higher val; SUCCESS only if all hold at both E.
+`python scripts/analysis/fedprism_d_check.py log/ --arm fedprism_d_b<chosen> --seeds 1 2 3 --settings sweep_E1 sweep_E5`
+Planner: `python scripts/analysis/plan_cp10_hours.py --groups sweep_E1:1,2,3 sweep_E5:1,2,3 --arms fedhello:fedprism_d_b<chosen> --pack --measured log/ --models L40S:RTX6000`
+(sweep_E5 seed 0 runs of D1 are not reused: they chose beta.)
+**D3 drift sweep (descriptive, patch 0019, unchanged)** with `--base s2 --beta <chosen>`.
+**D4 paper claim (only if D2 is SUCCESS; to be pre-registered by Yasmeen before any D4 run; proposal only).**
+A FedPRISM-D claim needs its own fresh seeds, none used before: proposed seeds 10-14. Proposed settings: sweep_E1 and
+sweep_E5 copied without the hold-out and with every-round test (as the confirm_* settings), arms fedprism_d_b<chosen>,
+fedprism (S2), fedhello_fixed; primary comparison D - S2 (the extension's added value), Holm over the 2 settings, the
+same bar as every comparison (margin >= 0.010, one-sided paired t, bootstrap 95% CI lower bound > 0); global_drift
+reported. Before D4 runs: the client-side D step gets its own validation item (the V3 reference covers the server
+step only; tests/test_cp10d_prism_d.py covers the D update at unit level).
+**Not claimed from D1-D3.** Any D result from seeds 0-3 is development and is reported as such.
