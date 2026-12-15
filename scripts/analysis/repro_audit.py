@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cp10_runs import load_runs  # noqa: E402
 
 _LINE = re.compile(r't\s+(\d+): train_loss = [^,]+, norm = [^,]+, test_acc = ([0-9.]+)')
-_DIR = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$')
+_DIR = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?$')
 
 
 def parse_exp_log(p):
@@ -49,7 +49,7 @@ def summarise(acc, n_expected=None):
 def audit(paths, settings=('repro_audit',), out=print):
     rows = []
     for (s, arm, k), r in sorted(load_runs(paths, verbose=False).items()):
-        if s in settings:
+        if s in settings and r['man'].get('engine') != 'original':   # original runs: read below from exp_log
             acc = {e['round']: e['test_acc'] for e in r['ev'] if e.get('test_acc') is not None}
             rows.append(dict(setting=s, arm=arm, seed=k, engine='fedprism', model=r['model'], **summarise(acc)))
     for p in map(Path, paths):

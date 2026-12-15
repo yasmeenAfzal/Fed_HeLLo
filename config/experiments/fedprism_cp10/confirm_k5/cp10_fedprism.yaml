@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# Arm FedPRISM, FROZEN as S2 (CP-10d 2026-12-15, docs/PRISM.md): identical flags to main/cp10_fedprism.yaml.
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2
+weighting: uniform

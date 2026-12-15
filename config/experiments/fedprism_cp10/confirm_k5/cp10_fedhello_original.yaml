@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# Arm fedhello_original: the UNMODIFIED original Fed-HeLLo code path (main.py dispatches ffm_fedavg + depthffm_fim to
+# algorithms/engine/ffm_fedavg_depthffm_fim.py; global client schedule, its own freeze and LR handling). The prism_*
+# and fix_* keys of the setting are not read by that engine. main.py only adds a run_meta.json sidecar and a per-job
+# log-dir suffix (logging, CP-10d 0021).
+method: ffm_fedavg
+model_heterogeneity: depthffm_fim

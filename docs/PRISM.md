@@ -951,3 +951,44 @@ development / descriptive; a FedPRISM-D claim in the paper would need its own fr
    `python scripts/analysis/plan_cp10_hours.py --groups main:5,6,7,8,9 budget_3_6_12:5,6,7,8,9 k5:5,6,7,8,9 r500:5,6,7,8,9 --arms fedhello:fedhello_fedavgm_m05:fedhello_fedavgm_m09:F:fedhera_m1:fedhera_m2 --pack --measured log/`
    FedHera has no measured time or memory yet: run `fedhera_smoke` and `cp10_memcheck` with fedhera_m1 before
    packing it with another arm; the planner flags unmeasured arms with its 03:00:00 default.
+
+## S2j decision and FedPRISM frozen as S2 (2026-12-15, recorded before any confirmation run)
+Recorded verbatim from select_s2j.txt (repo root on Aoraki), as given: "S2j decision: REJECTED by the pre-registered
+rule (collapse k5/seed 1/round 3), although pooled val 0.4283 >= 0.4201. FedPRISM := fedprism_s2, FROZEN."
+Test accuracies reported after the decision (not used for it), mean of the last 10 rounds, seeds 0-4:
+main S2 0.5422, S2j 0.5096, S2b 0.5098; budget_3_6_12 S2 0.3422 +- 0.122, S2j 0.4142, S2b 0.3959; k5 S2 0.3627,
+S2j 0.3565, S2b 0.3487.
+- FedPRISM = fedprism_s2 = config `cp10_fedprism.yaml` (prism_stage2 s2), frozen. No further method changes.
+- budget_3_6_12 and k5 are pre-registered limitations of S2 (its closed-gate collapses there, see above).
+- S2b and S2j stay in the paper as ablations, on the development seeds 0-4 only.
+- FedPRISM-D is an optional extension on the S2 base: its beta grid (seed 0, E = 5, validation) is development;
+  any paper claim about it needs its own fresh-seed runs.
+
+## Confirmation (pre-registered 2026-12-15, patch 0021; supersedes the 0020 confirmation paragraph; nothing run)
+Starts only after the code validation (V1-V9, docs/VALIDATION.md) passes. FedPRISM = fedprism_s2, frozen.
+**Settings** `confirm_main`, `confirm_budget_3_6_12`, `confirm_k5`, `confirm_r500`: the CP-10 settings main,
+budget_3_6_12, k5, r500 with NO validation hold-out (`prism_val_holdout: 0`, every training image used, as the
+original code does) and test evaluated EVERY round for every arm (`prism_eval_schedule: every`, RNG-isolated).
+Nothing is chosen on these runs.
+**Seeds** 5-9 (r500: 5-7), fresh: no selection used them.
+**Arms** (8 files per setting; Fed-PLoRA is NOT ready: no port exists in the repository, so it is not in this plan):
+- fedhello_original: the unmodified original code path (main.py: ffm_fedavg + depthffm_fim ->
+  algorithms/engine/ffm_fedavg_depthffm_fim.py; its own global schedule, freeze and LR handling). main.py adds
+  only logging: a run_meta.json sidecar (seed, round, device, host, job), the `[PRISM] run_dir` line and link the
+  sbatch reads, and a per-job log-dir suffix so two jobs never append to one exp_log.txt.
+- fedhello_fixed (ablation): Fed-HeLLo through the fedprism engine with the shared fix flags and private schedule.
+- fedhello_fedavgm_m05, fedhello_fedavgm_m09; fedhera_m1, fedhera_m2; fedprism (= S2, frozen flags).
+**Endpoint** test accuracy, mean of the last 10 rounds (the original engine prints 3 decimals; its last-10 mean is
+read from exp_log.txt). Pairs by (setting, seed), both runs complete and on the same device model.
+**Primary family**: S2 - fedhello_original and S2 - fedhello_fixed; each SIGNIFICANT only if margin >= 0.010,
+one-sided paired t-test p < 0.05 after Holm across the 4 confirmation settings, and bootstrap 95% CI lower bound > 0
+(read here as one Holm family over the 4 settings per primary comparison). Secondary, same rules: vs FedAvgM m05 /
+m09, vs FedHera M1 / M2. `python scripts/analysis/significance.py log/ --confirmation` (FedPRISM defaults to
+fedprism_s2). Seeds 0-4 stay development results (S2b, S2j as ablations there).
+**Devices and packing.** Every (setting, seed) group on ONE device model; groups alternate L40S / RTX6000, so half
+the groups run on RTX; at most 2 arms per job on every model (conf file). 72 jobs (18 groups x 4 jobs: 7 arms
+in pairs). FedHera has no measured memory or time: run `cp10_memcheck` with fedhera_m1 and the `fedhera_smoke`
+setting before submitting.
+**Planner** (prints the commands and the projected GPU-hour TOTAL from the measured runs in log/; with no measured
+run on a device model it uses the flagged 03:00:00 default, which is wrong for confirm_r500):
+`python scripts/analysis/plan_cp10_hours.py --groups confirm_main:5,6,7,8,9 confirm_budget_3_6_12:5,6,7,8,9 confirm_k5:5,6,7,8,9 confirm_r500:5,6,7 --arms fedprism:fedhello_original:fedhello_fixed:fedhello_fedavgm_m05:fedhello_fedavgm_m09:fedhera_m1:fedhera_m2 --pack --measured log/ --models L40S:RTX6000`

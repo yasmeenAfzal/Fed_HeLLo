@@ -1,0 +1,7 @@
+_base_ : ['../main/setting.yaml']
+# CP-10d 0021 confirmation setting (pre-registered in docs/PRISM.md "Confirmation"): the main setting with NO
+# validation hold-out (every training image is used, as in the original code) and test evaluated every round, for
+# every arm. Fresh seeds only (5-9; r500: 5-7). FedPRISM frozen as S2. Nothing is chosen on these runs.
+prism_val_holdout: 0
+prism_eval_schedule: every
+prism_eval_isolate_rng: true

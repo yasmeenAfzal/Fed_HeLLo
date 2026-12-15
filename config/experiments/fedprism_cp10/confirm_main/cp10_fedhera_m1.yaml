@@ -1,0 +1,9 @@
+_base_ : ['./setting.yaml']
+# Arm: FedHera port, M1 (primary): matched upload. Per tier, r_tot = our upload of that tier spread over all 24
+# modules (main 8 / 12 / 16, budget_3_6_12 4 / 8 / 16), r_main = r_tot x their native ratio (1/8, 1/6, 1/4); every
+# layer trainable; SVD downlink, water-filling, prefix-gated training, ATW, their sample-weighted aggregation.
+# Same fix flags, schedule, val hold-out and evaluation as every arm (docs/FEDHERA_PORT.md).
+method: fedhera
+fedhera_tiers: matched
+fedhera_agg: fedhera
+weighting: uniform

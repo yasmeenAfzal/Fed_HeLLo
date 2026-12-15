@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# Arm fedhello_fixed (ablation): Fed-HeLLo (bone prior + FIM allocation, plain average) through the fedprism engine
+# with the shared fix flags and private schedule of every CP-10 arm (= cp10_fedhello.yaml of the CP-10 settings).
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform

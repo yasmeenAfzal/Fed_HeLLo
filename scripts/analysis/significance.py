@@ -43,6 +43,11 @@ BOOT_SEED = 0
 PRIMARY_SETTINGS = ['main', 'budget_3_6_12', 'k5', 'r500']
 REFERENCE = 'fedhello'
 CONFIRMATION_SEEDS = [5, 6, 7, 8, 9]   # CP-10d 0020: fresh seeds no selection used; the claims are made on these only
+# CP-10d 0021 (2026-12-15): confirmation settings (no hold-out, test every round) and their fresh seeds (r500: 5-7);
+# primary family: FedPRISM (S2) - fedhello_original and FedPRISM (S2) - fedhello_fixed, each Holm over the 4 settings.
+CONFIRMATION = {'confirm_main': [5, 6, 7, 8, 9], 'confirm_budget_3_6_12': [5, 6, 7, 8, 9],
+                'confirm_k5': [5, 6, 7, 8, 9], 'confirm_r500': [5, 6, 7]}
+CONFIRMATION_REFS = ['fedhello_original', 'fedhello_fixed']
 
 
 # ---------------------------------------------------------------------------------------------- statistics
@@ -198,9 +203,15 @@ def claim(by_setting, arm, ref, settings=PRIMARY_SETTINGS):
     return rows, pooled, skipped
 
 
-def comparisons(by_setting, fp=None):
+def comparisons(by_setting, fp=None, confirmation=False):
     fp = fp or FEDPRISM
     arms = {a for R in by_setting.values() for a, _ in R}
+    if confirmation:
+        out = [('PRIMARY', fp, r) for r in CONFIRMATION_REFS] + \
+              [('secondary (iii) FedAvgM', fp, 'fedhello_fedavgm_m05'), ('secondary (iii) FedAvgM', fp, 'fedhello_fedavgm_m09')]
+        for a in ['fedhera_m1', 'fedhera_m2'] + sorted(x for x in arms if x.startswith('fedplora')):
+            out.append(('secondary (iv) other baselines', fp, a))
+        return out
     out = [('PRIMARY', fp, REFERENCE),
            ('secondary (ii) temporal stage', fp, 'fedprism_nokalman'),
            ('secondary (iii) FedAvgM', fp, 'fedhello_fedavgm_m05'),
@@ -215,17 +226,18 @@ def _f(x, fmt='+.4f'):
     return '-' if x is None else format(x, fmt)
 
 
-def report(by_setting, out=print, fp=None):
+def report(by_setting, out=print, fp=None, confirmation=False):
     fp = fp or FEDPRISM
+    settings = list(CONFIRMATION) if confirmation else PRIMARY_SETTINGS
     out(f'\n################ significance (pre-registered, docs/PRISM.md): margin >= {MARGIN:.3f}, one-sided paired '
-        f't-test p_holm < {ALPHA} (Holm across {", ".join(PRIMARY_SETTINGS)}), bootstrap 95% CI lower bound > 0')
+        f't-test p_holm < {ALPHA} (Holm across {", ".join(settings)}), bootstrap 95% CI lower bound > 0')
     out(f'  FedPRISM = {fp}; endpoint: test accuracy, mean of the last 10 rounds; pairs by (setting, seed)')
     results = {}
-    for label, arm, ref in comparisons(by_setting, fp):
-        rows, pooled, skipped = claim(by_setting, arm, ref)
+    for label, arm, ref in comparisons(by_setting, fp, confirmation):
+        rows, pooled, skipped = claim(by_setting, arm, ref, settings)
         results[(arm, ref)] = (rows, pooled)
         out(f'  -- {label}: {arm} - {ref}')
-        for s in PRIMARY_SETTINGS:
+        for s in settings:
             for k, why in sorted(skipped[s].items()):
                 out(f'     WARNING: {s} seed {k} left out: {why}')
             r = rows[s]
@@ -241,8 +253,10 @@ def report(by_setting, out=print, fp=None):
     return results
 
 
-def power_report(by_setting, out=print, fp=None):
+def power_report(by_setting, out=print, fp=None, confirmation=False):
     FEDPRISM = fp or globals()['FEDPRISM']
+    PRIMARY_SETTINGS = list(CONFIRMATION) if confirmation else globals()['PRIMARY_SETTINGS']
+    REFERENCE = CONFIRMATION_REFS[0] if confirmation else globals()['REFERENCE']
     """Measured SD of paired differences per setting and comparison, and the minimum detectable margin at N_PLAN."""
     out(f'\n################ power: minimum margin detectable with {POWER:.0%} power, one-sided paired t-test, '
         f'{N_PLAN} seeds (alpha {ALPHA} and Holm first step {ALPHA / len(PRIMARY_SETTINGS):.4f})')
@@ -267,9 +281,13 @@ def power_report(by_setting, out=print, fp=None):
 
 
 def by_setting_of(runs, seeds=None):
+    """seeds: a list (every setting) or a {setting: seeds} dict (only those settings)."""
     by = {}
     for (s, a, k), r in runs.items():
-        if seeds is not None and k not in seeds:
+        if isinstance(seeds, dict):
+            if s not in seeds or k not in seeds[s]:
+                continue
+        elif seeds is not None and k not in seeds:
             continue
         by.setdefault(s, {})[(a, k)] = r
     return by
@@ -284,19 +302,20 @@ def main():
     ap.add_argument('--confirmation', action='store_true',
                     help='the pre-registered confirmation (docs/PRISM.md "S2j"): fresh seeds 5-9 only; the claims')
     a = ap.parse_args()
-    seeds = CONFIRMATION_SEEDS if a.confirmation else a.seeds
-    if a.confirmation and a.seeds is not None and sorted(a.seeds) != CONFIRMATION_SEEDS:
-        ap.error('--confirmation uses seeds 5-9 only')
+    if a.confirmation and a.seeds is not None:
+        ap.error('--confirmation fixes the settings and seeds (docs/PRISM.md "Confirmation"); do not pass --seeds')
+    seeds = CONFIRMATION if a.confirmation else a.seeds
     by = by_setting_of(load_runs(a.paths, verbose=False), seeds)
     if a.confirmation:
-        print(f'CONFIRMATION (pre-registered): seeds {CONFIRMATION_SEEDS} only, FedPRISM = {a.fedprism}; seeds 0-4 are '
-              'development results and are not used here.')
+        print('CONFIRMATION (pre-registered): ' + '; '.join(f'{s} seeds {v}' for s, v in CONFIRMATION.items())
+              + f'; FedPRISM = {a.fedprism}; primary: {a.fedprism} - ' + f' and {a.fedprism} - '.join(CONFIRMATION_REFS)
+              + ', each Holm over the 4 settings. Seeds 0-4 are development results and are not used here.')
     elif seeds is None:
         print('NOTE: all seeds pooled. The pre-registered significance bar applies to the confirmation runs only '
               '(--confirmation); other output is development / descriptive.')
     if not a.power_only:
-        report(by, fp=a.fedprism)
-    power_report(by, fp=a.fedprism)
+        report(by, fp=a.fedprism, confirmation=a.confirmation)
+    power_report(by, fp=a.fedprism, confirmation=a.confirmation)
 
 
 if __name__ == '__main__':

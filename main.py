@@ -54,6 +54,11 @@ if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO)
     meta_args.logger = get_logger(__name__)
     meta_args.log_path = set_log_path(meta_args)
+    if meta_args.method == 'ffm_fedavg' and os.environ.get('FEDPRISM_RUN_TAG'):
+        # CP-10d 0021 (logging only; the original engine is not touched): a per-job suffix, so original-engine runs
+        # of the same config started in the same second by different jobs never share (and append to) one log dir.
+        meta_args.log_path = meta_args.log_path + '_' + os.environ['FEDPRISM_RUN_TAG']
+        os.makedirs(meta_args.log_path, exist_ok=True)
     file_name = os.path.join(meta_args.log_path, "exp_log.txt")
     meta_args.model_save_path = os.path.join(meta_args.log_path, 'checkpoints')
     
@@ -63,6 +68,27 @@ if __name__ == '__main__':
         f.close()
         file_handler = logging.FileHandler(file_name)
         meta_args.logger.logger.addHandler(file_handler)
+
+    if meta_args.method == 'ffm_fedavg' and meta_args.accelerator.is_local_main_process:
+        # CP-10d 0021, logging only (reads no RNG, changes no argument): a sidecar so the analysis can pair original-
+        # engine runs with the other arms by (setting, seed) and device model; and the run_dir line the sbatch reads.
+        import json as _json, socket as _socket
+        _meta = {'engine': 'original', 'method': meta_args.method,
+                 'model_heterogeneity': getattr(meta_args, 'model_heterogeneity', None),
+                 'config': {'seed': meta_args.seed, 'round': getattr(meta_args, 'round', None),
+                            'config_name': meta_args.config_name, 'repeat': meta_args.repeat},
+                 'gpu': torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+                 'hostname': _socket.gethostname(), 'slurm_job_id': os.environ.get('SLURM_JOB_ID'),
+                 'start_time': datetime.now().isoformat(timespec='seconds')}
+        with open(os.path.join(meta_args.log_path, 'run_meta.json'), 'w') as _f:
+            _json.dump(_meta, _f, indent=1)
+        print(f'[PRISM] run_dir {os.path.abspath(meta_args.log_path)}', flush=True)
+        _link = os.environ.get('FEDPRISM_LINK')   # set by the CP-10 sbatch files, as the fedprism engine does
+        if _link:
+            os.makedirs(os.path.dirname(_link) or '.', exist_ok=True)
+            if os.path.islink(_link):
+                os.remove(_link)
+            os.symlink(os.path.abspath(meta_args.log_path), _link)
 
     # for reproducibility
     score_box = []

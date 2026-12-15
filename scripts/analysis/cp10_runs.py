@@ -59,7 +59,10 @@ def gpu_model(name):
 
 def is_paired(run):
     """True for runs made with the 0007c evaluation flags (RNG-isolated evaluation); earlier runs are NOT PAIRED
-    with them and are ignored by the GPU-model guard."""
+    with them and are ignored by the GPU-model guard. Original-engine runs with a run_meta.json (CP-10d 0021) are
+    paired by construction: they evaluate test every round, as the confirmation protocol does for every arm."""
+    if run['man'].get('engine') == 'original':
+        return True
     p = run['man'].get('prism', {}) or {}
     return bool(p.get('prism_eval_isolate_rng'))
 
@@ -79,7 +82,8 @@ def jl(p):
 
 
 def _is_run(d):
-    return (Path(d) / 'run_manifest.json').exists() or (Path(d) / 'rounds.jsonl').exists()
+    return (Path(d) / 'run_manifest.json').exists() or (Path(d) / 'rounds.jsonl').exists() \
+        or (Path(d) / 'run_meta.json').exists()
 
 
 def discover(paths):
@@ -97,11 +101,54 @@ def discover(paths):
                 r = Path(d).resolve()
                 seen[str(r)] = r
                 dirs[:] = []
+            elif 'run_meta.json' in files and 'exp_log.txt' in files:   # original engine (CP-10d 0021)
+                r = Path(d).resolve()
+                seen[str(r)] = r
     return [seen[k] for k in sorted(seen)]
+
+
+_ORIG_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?$')
+_ORIG_LINE = re.compile(r't\s+(\d+): train_loss = [^,]+, norm = [^,]+, test_acc = ([0-9.]+)')
+
+
+def describe_original(run_dir):
+    """An original-engine run (ffm_fedavg + depthffm_fim, unmodified) with the run_meta.json sidecar main.py writes
+    (CP-10d 0021): test accuracy per round from exp_log.txt ('t <round>: ... test_acc = <acc>', 3 decimals as that
+    engine prints), the same record shape as describe()."""
+    run_dir = Path(run_dir).resolve()
+    m = _ORIG_RE.search(str(run_dir))
+    if not m:
+        return None
+    try:
+        man = json.loads((run_dir / 'run_meta.json').read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    setting = (m.group(1) or 'main_noholdout').split('/')[-1]
+    if setting.startswith('_'):
+        return None
+    acc = {}
+    p = run_dir / 'exp_log.txt'
+    if p.exists():
+        for line in p.read_text(errors='replace').splitlines():
+            mm = _ORIG_LINE.search(line)
+            if mm:
+                acc[int(mm.group(1))] = float(mm.group(2))
+    ev = [{'round': t, 'test_acc': acc[t]} for t in sorted(acc)]
+    conf = man.get('config', {}) or {}
+    expected = conf.get('round')
+    gpu = man.get('gpu')
+    return dict(arm=m.group(2), setting=setting, seed=int(conf.get('seed', 0)), man=man, path=run_dir,
+                notes=['original engine: test accuracy from exp_log.txt (3 decimals)'], rounds=[{'round': e['round']}
+                                                                                              for e in ev],
+                ev=ev, n_rounds=len(ev), expected_rounds=expected,
+                complete=expected is not None and len(ev) >= int(expected), gpu=gpu, model=gpu_model(gpu),
+                node=man.get('hostname'), job=man.get('slurm_job_id'), start=man.get('start_time', ''))
 
 
 def describe(run_dir):
     run_dir = Path(run_dir).resolve()
+    if (run_dir / 'run_meta.json').exists() and not (run_dir / 'run_manifest.json').exists():
+        return describe_original(run_dir)
     man = {}
     if (run_dir / 'run_manifest.json').exists():
         try:
