@@ -108,6 +108,31 @@ def test_original_runs_pair_in_significance(tmp_path):
     assert not any(ref == 'fedprism_nokalman' for _, ref in res)
 
 
+def test_confirmation_withholds_incomplete_family(tmp_path):
+    """CP-10d 0025: a comparison whose pairs are not ALL complete (e.g. FedHera arms that arrive later, or a crashed
+    run) gets no verdict (WITHHELD); the complete primary family keeps its verdicts."""
+    import significance as S
+    from cp10_runs import load_runs
+    for s, seeds in S.CONFIRMATION.items():
+        for k in seeds:
+            _orig(tmp_path, s, k, [0.40] * 12)
+            _prism(tmp_path, s, 'fedprism', k, [0.45 + 0.002 * k] * 12)
+            _prism(tmp_path, s, 'fedhello_fixed', k, [0.42] * 12)
+            if not (s == 'confirm_k5' and k == 9):
+                _prism(tmp_path, s, 'fedhera_m1', k, [0.41] * 12)
+    _prism(tmp_path, 'confirm_main', 'fedhera_m2', 5, [0.41] * 12)
+    by = S.by_setting_of(load_runs([tmp_path / 'log'], verbose=False), S.CONFIRMATION)
+    msgs = []
+    res = S.report(by, out=msgs.append, confirmation=True)
+    prim, _ = res[('fedprism_s2', 'fedhello_original')]
+    assert all(r['verdict'] == 'SIGNIFICANT' for r in prim.values())
+    for ref in ('fedhera_m1', 'fedhera_m2'):
+        rows, pooled = res[('fedprism_s2', ref)]
+        assert all(r['verdict'] == 'WITHHELD' for r in rows.values()) and pooled['verdict'] == 'WITHHELD'
+    assert any('FAMILY INCOMPLETE: 17 of 18' in m for m in msgs)
+    assert any('FAMILY INCOMPLETE: 1 of 18' in m for m in msgs)
+
+
 TINY = "num_users = 10\nnum_selected_users = 4\nbatch_size = 8\nround = 2\n"
 
 
@@ -133,3 +158,24 @@ def test_confirmation_two_arms_through_main(tmp_path):
     assert o['complete'] and o['n_rounds'] == 2 and str(o['path']).endswith('_job9_0_seed5')
     assert f['complete'] and [e['round'] for e in f['ev'] if e.get('test_acc') is not None] == [0, 1]
     assert o['man']['engine'] == 'original' and o['man']['config']['seed'] == 5
+
+
+def test_fedhera_resubmit_plan(tmp_path):
+    """CP-10d 0025: the FedHera resubmission keeps every group on its submit_confirm.sh model, packs both arms, takes
+    TIME from the smoke of that model, and refuses a group whose existing runs are on another model."""
+    import fedhera_resubmit as F
+    from cp10_runs import load_runs
+    sm = {}
+    for g, (t0, tl) in {'L40S': (60.0, 30.0), 'RTX6000': (50.0, 20.0)}.items():
+        d = tmp_path / f'smoke_{g}'
+        for a, f in (('fedhera_m1', 1.0), ('fedhera_m2', 1.5)):
+            (d / a).mkdir(parents=True)
+            (d / a / 'rounds.jsonl').write_text(''.join(json.dumps({'round': t, 'times_s': {'round': (t0 if t == 0 else tl) * f}})
+                                                        + '\n' for t in range(3)))
+        sm[g] = F.smoke_times(d)
+    _prism(tmp_path, 'confirm_main', 'fedprism', 6, [0.4] * 12, model='NVIDIA L40S')   # plan says RTX6000
+    cmds, refused = F.plan(sm, load_runs([tmp_path / 'log'], verbose=False), out=lambda m: None)
+    assert len(cmds) == 17 and refused == ["(confirm_main, seed 6): existing runs on ['L40S'], plan says RTX6000"]
+    assert 'GPU=L40S SETTING=confirm_main SEED=5 ARMS=fedhera_m1:fedhera_m2 TIME=02:00:00 PACK=1' in cmds[0]
+    # main on L40S: m2 (slower) 90 + 99 x 45 s = 1.26 h -> 1.3 x = 1.64 h -> 02:00:00; r500 on RTX: 75 + 499 x 30 s
+    assert any(c.startswith('GPU=RTX6000 SETTING=confirm_r500 SEED=5') and 'TIME=06:00:00' in c for c in cmds)

@@ -1077,3 +1077,21 @@ same bar as every comparison (margin >= 0.010, one-sided paired t, bootstrap 95%
 reported. Before D4 runs: the client-side D step gets its own validation item (the V3 reference covers the server
 step only; tests/test_cp10d_prism_d.py covers the D update at unit level).
 **Not claimed from D1-D3.** Any D result from seeds 0-3 is development and is reported as such.
+
+## Confirmation status and verdict command (2026-12-16, patch 0025; no protocol change)
+Submitted 2026-12-16 11:23 (submit_confirm.sh, 72 jobs). FedHera crashed at start-up on peft 0.10.0 (docs/FEDHERA_PORT.md
+"peft version"); the 18 fedhera_m2-only jobs were cancelled; fedhera_m1 crashed inside its jobs with
+fedhello_fedavgm_m09, which continues. All other arms run unchanged. After the FedHera smoke
+(`scripts/sbatch/fedhera_smoke.sbatch`, L40S and RTX6000) passes, fedhera_m1 + fedhera_m2 are re-run packed, one job per
+group, each group on its submit_confirm.sh device model: `python scripts/analysis/fedhera_resubmit.py --smoke
+L40S=log/fedhera_smoke_<job> RTX6000=log/fedhera_smoke_<job> --log log/` prints the commands (TIME from the smoke).
+A crashed fedhera_m1 run stays in log/ as an incomplete run; the analysis keeps the later (resubmitted) run of the same
+(setting, arm, seed) and warns.
+**Verdict command** (once every run has finished):
+`python scripts/analysis/significance.py log/ --confirmation`
+(FedPRISM = fedprism_s2; settings and seeds fixed by `--confirmation`: confirm_* seeds 5-9, confirm_r500 5-7.)
+A comparison gets a verdict only when ALL its pre-registered pairs (18 per comparison) are complete and on one
+device model; otherwise it prints "FAMILY INCOMPLETE ... WITHHELD" (Holm is defined over the whole family; this
+implements the pre-registered family, it does not change it). The primary family (vs fedhello_original, vs
+fedhello_fixed) does not depend on the FedHera arms; the FedHera comparisons stay WITHHELD until their resubmitted
+runs finish, and the same command is simply run again.

@@ -237,6 +237,16 @@ def report(by_setting, out=print, fp=None, confirmation=False):
         rows, pooled, skipped = claim(by_setting, arm, ref, settings)
         results[(arm, ref)] = (rows, pooled)
         out(f'  -- {label}: {arm} - {ref}')
+        if confirmation:   # CP-10d 0025: the pre-registered family is every confirmation seed of every setting
+            have = {st: rows[st]['n'] for st in settings}
+            want = {st: len(CONFIRMATION[st]) for st in settings}
+            if have != want:
+                for st in settings:
+                    rows[st]['verdict'] = 'WITHHELD'
+                pooled['verdict'] = 'WITHHELD'
+                out(f'     FAMILY INCOMPLETE: {sum(have.values())} of {sum(want.values())} pre-registered pairs ('
+                    + ', '.join(f'{st} {have[st]}/{want[st]}' for st in settings)
+                    + '); verdicts WITHHELD until every pair is complete (Holm needs the whole family)')
         for s in settings:
             for k, why in sorted(skipped[s].items()):
                 out(f'     WARNING: {s} seed {k} left out: {why}')
@@ -246,9 +256,11 @@ def report(by_setting, out=print, fp=None, confirmation=False):
                 f'CI [{_f(r["ci_lo"])}, {_f(r["ci_hi"])}] -> {r["verdict"]}')
         p = pooled
         re_ = p['random_effects']
-        out(f'     {"pooled (i)":14s} n={p["n"]} mean {_f(p["mean"])} t {_f(p["t"], ".3f")} p {_f(p["p"], ".4f")} '
+        out(f'     {"pooled (i)" if not confirmation else "pooled (info)":14s} n={p["n"]} mean {_f(p["mean"])} t {_f(p["t"], ".3f")} p {_f(p["p"], ".4f")} '
             f'wilcoxon_p {_f(p["wilcoxon_p"], ".4f")} CI [{_f(p["ci_lo"])}, {_f(p["ci_hi"])}] -> {p["verdict"]}'
             + ('' if re_[0] is None else f'   (random effects {re_[0]:+.4f} +- {re_[1]:.4f}, tau2 {re_[2]:.2e})'))
+    if confirmation:
+        out('  pooled (info) rows are not pre-registered and are not claims (docs/PRISM.md "Validation clarifications").')
     out('  NOT SIGNIFICANT means the data do not support the claim at this n; it is not evidence of no effect.')
     return results
 

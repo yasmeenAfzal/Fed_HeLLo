@@ -1,0 +1,4 @@
+_base_ : ['../confirm_main/cp10_fedhera_m1.yaml']
+# SMOKE ONLY (CP-10d 0025), never a result: the confirmation arm fedhera_m1, 3 rounds, development seed 0. The leading
+# _ keeps this folder out of every analysis. Run by scripts/sbatch/fedhera_smoke.sbatch.
+round: 3

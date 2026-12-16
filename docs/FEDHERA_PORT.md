@@ -43,7 +43,7 @@ cannot vouch for); run the commands above once. Each run's manifest records `fed
    `fedhera_r0` = 8 (their default), capped at the tier's r_tot equivalent so M1 never uploads more than our
    budget (main: no cap binds; budget_3_6_12 Low: 4). A is drawn with peft's default bound from a private generator
    (purpose `fedhera_init`), B = 0; the global RNG is not consumed.
-6. Global RNG: peft 0.4 `update_layer` builds new nn.Linear modules, which draws from the torch RNG; the port saves
+6. Global RNG: peft's `update_layer` builds new nn.Linear modules, which draws from the torch RNG; the port saves
    and restores the RNG around it, so data order and dropout follow the same stream as other arms' clients.
 7. Modules with r_tot = 0 for a client: theirs keep whatever adapter the previous client left there; the port
    installs a rank-1 zero adapter (no gradient flows into an all-zero A, B pair, so it stays zero). Same for
@@ -95,3 +95,27 @@ until the smoke run; take it from that run's `timeline.jsonl` / `rounds.jsonl` `
 `SETTING=fedhera_smoke` with `scripts/sbatch/submit_cp10.sh`, arms `fedhera_m1:fedhera_prismagg_m1` and
 `fedhera_m2:fedhello`, one seed. CPU: `tests/test_fedhera_port.py` (12 tests, 3-round engine runs included with the
 offline tiny wrapper).
+
+## peft version (CP-10d 0025)
+The confirmation crashed at start-up on Aoraki (confirm_main seed 6, fedhera_m2, RTX6000):
+`update_layer() missing 1 required positional argument: 'use_rslora'`. Aoraki's `fedhello` env has **peft 0.10.0**,
+whose `LoraLayer.update_layer(adapter_name, r, lora_alpha, lora_dropout, init_lora_weights, use_rslora,
+use_dora=False)` requires `use_rslora`; the port was written and tested against the sandbox's peft 0.4.0
+(environment.yml), whose signature ends at `init_lora_weights`. Every other peft use in the port and its engine
+(`get_peft_model`, `peft_config`, `lora_A` / `lora_B` / `lora_dropout` / `scaling`, `in_features` / `out_features`,
+`.weight` of the LoRA module, `modules_to_save`, forward hooks) works on both versions (checked below).
+Fix: `fedhera_port.update_layer_compat` passes `init_lora_weights=False` and, when the installed signature has
+them, `use_rslora=False` and `use_dora=False` (peft's plain-LoRA defaults; LoraConfig's defaults are the same);
+an unknown required parameter raises instead of being guessed. No algorithm change. Not touched: the env.
+Checks, both on peft 0.4.0 and on peft 0.10.0 (the 0.10.0 wheel installed in a separate sandbox directory):
+- `tests/test_fedhera_peft_real.py` (no mocks): transformers' ViT-base (pretrained from the local HF cache when present,
+  else the same architecture with random weights), the LoraConfig of model_setup, for M1 and M2: round-0 install,
+  one local step with LocalUpdateExactFreeze, FedHera aggregation, SVD of Delta W, water-filling, SVD downlink,
+  prefix-gated install (frozen tail), one local step, aggregation. Asserts: forward = base + scale (prefix + tail),
+  install leaves the torch RNG unchanged, the step moves the prefix and never the tail, Delta W changes only where a
+  client trained. On peft 0.10.0 the pre-0025 code fails it with the TypeError above; the fixed code passes.
+- `tests/test_fedhera_port.py` and the tiny-engine runs through main.py.
+Observed: with the same seed, round-1 losses differ slightly between peft 0.4.0 and 0.10.0 because `get_peft_model`
+draws a different amount from the global torch RNG when it builds the model (the dropout stream then starts
+elsewhere); with the RNG reset before the step the gradients are identical. Every arm on Aoraki uses the same env,
+so this does not affect any comparison.

@@ -176,6 +176,30 @@ def atw_score(factors: Dict[str, Tuple[torch.Tensor, torch.Tensor, float]], dens
 
 
 # ------------------------------------------------------------------------------- client adapter (adaptive_peft.py)
+# Keyword arguments of LoraLayer.update_layer after (adapter_name, r, lora_alpha, lora_dropout, init_lora_weights),
+# with the values that keep a plain LoRA layer, as peft's own defaults (LoraConfig: use_rslora False, use_dora False).
+# peft 0.4.0 has none of them; peft 0.10.0 requires use_rslora (positional, no default) and has use_dora=False.
+_UPDATE_LAYER_EXTRA = {'use_rslora': False, 'use_dora': False}
+
+
+def update_layer_compat(module, adapter, r, lora_alpha, dropout):
+    """module.update_layer(adapter, r, lora_alpha, dropout, init_lora_weights=False) on the installed peft (0.4.0 on
+    the sandbox, 0.10.0 on Aoraki). Extra parameters get peft's plain-LoRA defaults; an unknown REQUIRED parameter
+    raises instead of guessing (CP-10d 0025)."""
+    import inspect
+    params = [p for p in inspect.signature(module.update_layer).parameters.values() if p.name != 'self']
+    kw = {}
+    for p in params[5:]:   # after adapter_name, r, lora_alpha, lora_dropout, init_lora_weights
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+            continue
+        if p.name in _UPDATE_LAYER_EXTRA:
+            kw[p.name] = _UPDATE_LAYER_EXTRA[p.name]
+        elif p.default is p.empty:
+            raise TypeError(f'peft LoraLayer.update_layer has an unknown required parameter {p.name!r}: '
+                            f'signature {inspect.signature(module.update_layer)}')
+    module.update_layer(adapter, r, lora_alpha, dropout, False, **kw)
+
+
 class PrefixTail(object):
     """Installs FedHera's per-module adapter on a peft 0.4 LoRA Linear: trainable prefix of rank r_main (rank 1 of
     zeros when r_main = 0, as theirs), frozen tail (r_main..r_tot) added by a forward hook, both with scaling
@@ -187,10 +211,10 @@ class PrefixTail(object):
 
     def install(self, module, key, A, B, r_main, r_tot, lora_alpha, dropout, adapter='default'):
         prefix = max(1, r_main)
-        # peft 0.4 update_layer builds new nn.Linear modules, which draw from the global torch CPU RNG; restore it so
+        # peft's update_layer builds new nn.Linear modules, which draw from the global torch CPU RNG; restore it so
         # the data-order and dropout streams match every other arm (the drawn weights are overwritten below).
         rng = torch.get_rng_state()
-        module.update_layer(adapter, prefix, lora_alpha, dropout, False)
+        update_layer_compat(module, adapter, prefix, lora_alpha, dropout)
         torch.set_rng_state(rng)
         wa, wb = module.lora_A[adapter].weight, module.lora_B[adapter].weight
         with torch.no_grad():

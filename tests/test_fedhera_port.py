@@ -96,9 +96,12 @@ def test_tier_targets_matched_and_native():
 
 
 def _lora_linear(d_in=12, d_out=10, seed=0):
-    from peft.tuners.lora import Linear
+    """A peft LoRA Linear built through get_peft_model, so it works on any peft (0.4.0 sandbox, 0.10.0 Aoraki)."""
+    from peft import LoraConfig, get_peft_model
     torch.manual_seed(seed)
-    m = Linear('default', d_in, d_out, r=8, lora_alpha=16, lora_dropout=0.1)
+    net = get_peft_model(torch.nn.Sequential(torch.nn.Linear(d_in, d_out)),
+                         LoraConfig(r=8, lora_alpha=16, lora_dropout=0.1, target_modules=['0']))
+    m = next(x for x in net.modules() if hasattr(x, 'update_layer'))
     m.weight.requires_grad_(False)
     return m
 
