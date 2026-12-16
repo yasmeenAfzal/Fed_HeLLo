@@ -97,8 +97,9 @@ def _as_runs(dirs):
     from cp10_runs import jl
     runs = {}
     for arm, d in dirs.items():
-        runs[('tiny', arm, 0)] = {'man': json.loads((Path(d) / 'run_manifest.json').read_text()), 'path': Path(d),
-                                  'rounds': jl(Path(d) / 'rounds.jsonl')}
+        man = json.loads((Path(d) / 'run_manifest.json').read_text())
+        man['prism']['prism_eval_isolate_rng'] = True   # the tiny configs predate 0007c; as paired CP-10 runs
+        runs[('tiny', arm, 0)] = {'man': man, 'path': Path(d), 'rounds': jl(Path(d) / 'rounds.jsonl'), 'job': '1'}
     return runs
 
 
@@ -122,6 +123,20 @@ def test_v6_fairness_negative(tiny):
     runs = _as_runs({'fedprism_s2': tiny['s2'], 'fedhello': tiny['fh']})
     runs[('tiny', 'fedhello', 0)]['man']['partition_sha256'] = '0' * 64
     assert not check(runs, out=lambda m: None)
+
+
+@needs_wrapper
+def test_v6_fairness_skips_not_paired(tiny):
+    """V6a (patch 0024): a run made before the 0007c evaluation flags is listed as NOT PAIRED, not compared."""
+    from v6_fairness import check
+    runs = _as_runs({'fedprism_s2': tiny['s2'], 'fedhello': tiny['fh']})
+    old = json.loads(json.dumps(runs[('tiny', 'fedhello', 0)]['man']))
+    old['prism']['prism_eval_isolate_rng'] = None
+    old['config']['local_lr'] = 123.0
+    runs[('tiny', 'fedprism_kalman_v1', 0)] = dict(runs[('tiny', 'fedhello', 0)], man=old)
+    msgs = []
+    assert check(runs, out=msgs.append), msgs
+    assert any('NOT PAIRED' in m and 'fedprism_kalman_v1' in m for m in msgs)
 
 
 def _fake_ev(rng, n=100, collapse_at=None):

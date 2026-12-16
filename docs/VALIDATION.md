@@ -20,7 +20,8 @@ GPU=L40S scripts/sbatch/submit_gpu.sh scripts/sbatch/validation.sbatch
 # 2. Second device model, determinism and eval isolation only (V6c, V7)
 GPU=RTX6000 STAGES=det scripts/sbatch/submit_gpu.sh scripts/sbatch/validation.sbatch
 # 3. Bit-exact Fed-HeLLo equivalence on the golden's device model (V5a), the existing job
-GPU=$(scripts/sbatch/golden_model.sh) scripts/sbatch/submit_gpu.sh scripts/sbatch/step3_equivalence.sbatch
+GPU=$(scripts/sbatch/golden_model.sh) TIME=$(scripts/sbatch/time_from_job.sh 6799840 1.5) \
+  scripts/sbatch/submit_gpu.sh scripts/sbatch/step3_equivalence.sbatch
 # 4. After jobs 1 and 2: cross-model sizes (V7, report only)
 python scripts/validation/v7_determinism.py log/validation_<L40S job>/detA log/validation_<RTX job>/detA --report
 ```
@@ -181,18 +182,21 @@ download analytically: global LoRA, fp32, per selected client.
 - On the existing dev runs: pending (job 1, stage `logs`). On the confirmation runs: run it after they finish:
   `python scripts/validation/v6_fairness.py log/ --settings confirm_main confirm_budget_3_6_12 confirm_k5 confirm_r500`.
 
-**V6b, data split and leakage, on real CIFAR-100.**
+**V6b, data split and leakage, on real CIFAR-100** (checker revised in patch 0024, see the end of this file).
 - `scripts/validation/v6_split.py` rebuilds the data part of every arm config exactly as main.py and the engine do,
   then checks:
   - all arms get the same partition hash, the same FIM indices and the same evaluation set;
-  - FIM images vs test images and vs every client's images, by pixel hash;
-  - the validation hold-out (development setting `main`) is disjoint from the test set, the clients and the FIM;
-  - exact train/test duplicate images in CIFAR-100 itself are counted as a dataset property;
+  - every set (hold-out, FIM proxy, each client's data) is mapped to indices of the ORIGINAL training split by
+    replaying the code's own index steps, and the mapping is verified image by image (pixel hashes);
+  - at index level, hold-out, FIM proxy and client data are pairwise disjoint; the evaluation set is the whole test
+    split, a separate split;
   - whether a saved split file (`data/dataset/cifar100/cifar100_dict_users.pik`) exists, since load_partition would
     read it.
-- Sandbox: run on fake data (`validation/logs/v6_split_cpu_fake.txt`). This exercises the code path only: 7 arms and
-  3 dev arms, identical partition and FIM, 0 overlaps.
-- Real data: pending (job 1, stage `split`).
+- It FAILS only on a difference between arms, a mapping that does not reproduce the code's sets, or an index-level
+  overlap. Identical images at different indices (CIFAR-100 duplicates) are listed by index pair as dataset facts.
+- Tests: `tests/test_validation_v6_split.py` plants 200 duplicate pairs in the training split, a train/test duplicate
+  and a test/test duplicate (reported, PASS), and a hold-out that is not removed from the training split (index
+  overlap, FAIL). Sandbox smoke run on fake data: `validation/logs/v6_split_cpu_fake.txt`.
 
 **Selection reads validation only.**
 - `tests/test_validation_v4_v8.py::test_v6_selection_reads_val_only` replaces every test accuracy with garbage, then
@@ -317,3 +321,68 @@ not logged" (V5).
 10. **NOTE: FedHera differences.** These are part of its method, as declared in docs/FEDHERA_PORT.md. Nothing to change.
 
 The reviewer found no test-set leakage and no mismatch in the S2 server step (items 1-8).
+
+## Job validation_6844639 (L40S) and the V6 follow-up (patch 0024)
+
+**Reported by Yasmeen (2026-12-16).** V1, V3, V4 (15 runs), V5 and V8 PASS; V7 bit-identical on L40S and on
+RTX6000. Two failures, V6a and V6b.
+
+**V6a "18 groups, 2 with differences".** Both differences are the fedprism_kalman_v1 runs made before the 0007c
+evaluation flags (k5 seed 0, job 6809195; r500 seed 0, job 6808395): every evaluation flag is None.
+- Not a method or split issue: those runs are NOT PAIRED (`cp10_runs.is_paired`).
+- Decisions: fedprism_kalman_v1 is a candidate only in the CP-10d protocol, whose settings are main and
+  budget_3_6_12, so neither run was an input to it; it is not in the s2b_k5 or s2j protocols; significance.py already
+  skipped NOT PAIRED pairs ('NOT PAIRED (pre-0007c)'). No decision or significance result used them.
+- Checker fix: v6_fairness.py excludes NOT PAIRED runs from the comparison and lists them separately.
+- compare_cp10.py now excludes NOT PAIRED runs from every table and paired difference and lists them at the top
+  (before, its paired-difference tables included them although its pairing check printed NOT PAIRED).
+  Test: `tests/test_cp10_runs.py::test_compare_excludes_not_paired_runs`.
+
+**V6b "split and leakage: FAIL".**
+- Confirmation settings: clean (partition, FIM proxy and evaluation set identical across the 7 arms; FIM proxy 0
+  overlaps).
+- Dataset facts (CIFAR-100, the same for every arm): 2 duplicate images inside the test split; 10 training images
+  equal a test image. Recorded in docs/REPRODUCTION.md; not a failure.
+- Development hold-out (5,000): "in a client's data: 3", "equal to a test image: 1". The old checker compared pixel
+  hashes only, so it could not tell an index overlap from a duplicate image. By construction the hold-out cannot
+  share an index with a client: `_load_partition_with_holdout` (ffm_prism.py) removes the hold-out indices from the
+  training split (`keep = setdiff1d(arange(N), idx)`) BEFORE load_partition draws the FIM proxy and partitions, so
+  every client index and every FIM index is an index of `keep`. The revised checker verifies this on the real data
+  (index level, with the mapping checked image by image) and lists the duplicate pairs; its output is the evidence,
+  pending the CPU re-run below.
+- If the 3 are duplicates (expected from the construction above): no bug, nothing to re-run. Each is a hold-out image
+  whose identical copy is in some client's training data; the hold-out is the same 5,000 indices for every arm and
+  seed (fixed VAL_HOLDOUT_SEED), so the effect is shared by all arms and is at most 3/5000 = 0.0006 on any run's val
+  accuracy and on any paired val difference (also on a last-10 mean).
+  - s2b_k5: decided by the no-collapse rule (no eligible candidate), not by a val margin: unaffected.
+  - s2j: rejected by the no-collapse rule; its val criterion (0.4283 >= 0.4201, margin 0.0082) is also far outside
+    0.0006: unaffected.
+  - CP-10d: S2 chosen at pooled val 0.4704; kalman_v1 (0.4718) excluded by collapse, not by val. Among the eligible
+    candidates the choice could move only if S2's lead over the next one is within 0.0006 of a boundary (0, or the
+    0.001 tie margin if that candidate is simpler), i.e. a lead below 0.0016. That lead is in select_cp10d.txt, not in
+    this repository: please check it there.
+  - Significance results use test accuracy, not the hold-out: unaffected.
+  - Confirmation: no hold-out (`prism_val_holdout: 0`): unaffected.
+- If the revised checker reports an index-level overlap instead, that is a real split bug: the fix would be in the
+  hold-out split, every development val number would carry the <= 3/5000 bound above, and I report it before anything
+  else is run.
+
+**Re-run V6 only (CPU; needs the HF cache; no GPU):**
+```
+CUDA_VISIBLE_DEVICES="" python scripts/validation/v6_split.py \
+  --settings confirm_main confirm_budget_3_6_12 confirm_k5 confirm_r500 --seeds 5 6 7 8 9 \
+  --dev main budget_3_6_12 k5 --dev-seeds 0 1 2 3 4 2>v6_split.err \
+  | grep -v "smp =>\|shares$\|train split size\|train classes" | tee v6_split.txt
+python scripts/validation/v6_fairness.py log/ --settings main budget_3_6_12 k5 r500 | tee v6a.txt
+```
+or, as a job: `GPU=L40S STAGES=split,logs scripts/sbatch/submit_gpu.sh scripts/sbatch/validation.sbatch`.
+
+**step3_equiv_6844614.** The old script printed one "!! <stage> FAILED" line per failed stage and, at the very end,
+"== done <date>, FAIL=<0|1>"; FAIL=0 meant PASS. With the goldens missing, stage 0 printed "!! missing
+tests/golden/..._tensors.pt FAILED" and the script went on; the job hit its time limit before the "== done" line, so
+that .out has no final verdict line (the stage-0 "!! ... FAILED" lines are the failure). Patch 0024: stage 0 now
+stops the job within seconds (exit 3, "== RESULT: FAIL (goldens missing or changed ...)") when a golden is missing
+or its checksum fails; every stage prints its elapsed time; the last line is "== RESULT: PASS" or "== RESULT: FAIL
+(<stages>)". Time limit: `TIME=$(scripts/sbatch/time_from_job.sh 6799840 1.5)` reads the elapsed time of job 6799840
+from sacct, multiplies by 1.5 and rounds up to the minute (it refuses a job that did not COMPLETE); submit_gpu.sh
+passes it as --time.

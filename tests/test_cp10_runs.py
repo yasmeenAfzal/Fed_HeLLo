@@ -43,8 +43,12 @@ def test_memcheck_runs_skipped(tmp_path):
     assert describe(d) is None
 
 
-def _sel_run(root, setting, arm, seed, vals, gpu='NVIDIA L40S', collapse_at=None):
+def _sel_run(root, setting, arm, seed, vals, gpu='NVIDIA L40S', collapse_at=None, paired=False):
     d = make_run(root, setting, arm, seed, len(vals), len(vals), tag=f'job_{arm}_{seed}', gpu=gpu)
+    if paired:   # made with the 0007c evaluation flags (cp10_runs.is_paired)
+        m = json.loads((d / 'run_manifest.json').read_text())
+        m['prism'] = {'prism_eval_isolate_rng': True}
+        (d / 'run_manifest.json').write_text(json.dumps(m))
     (d / 'eval.jsonl').write_text(''.join(json.dumps({
         'round': t, 'val_acc': v, 'test_acc': v - 0.01,
         'val_stats': {'n_classes_pred': 1 if t == collapse_at else 50}}) + '\n' for t, v in enumerate(vals)))
@@ -218,8 +222,8 @@ def test_selection_s2b_collapse_excludes_it(tmp_path):
 def test_compare_reports_best_over_rounds(tmp_path):
     import subprocess
     for k in (0, 1):
-        _sel_run(tmp_path, 'main', 'fedhello', k, [0.40, 0.60] + [0.45] * 10)
-        _sel_run(tmp_path, 'main', 'fedprism_s2b', k, [0.50] * 12)
+        _sel_run(tmp_path, 'main', 'fedhello', k, [0.40, 0.60] + [0.45] * 10, paired=True)
+        _sel_run(tmp_path, 'main', 'fedprism_s2b', k, [0.50] * 12, paired=True)
     script = Path(__file__).resolve().parents[1] / 'scripts' / 'analysis' / 'compare_cp10.py'
     out = subprocess.run([sys.executable, str(script), str(tmp_path / 'log')], capture_output=True, text=True,
                          check=True).stdout
@@ -275,3 +279,18 @@ def test_prism_d_beta_protocols_both_bases(tmp_path):
         _sel_run(tmp_path, 'sweep_E5', a, 0, [score[a]] * 12)
     runs = load_runs([tmp_path / 'log'], verbose=False)
     assert select(runs, seeds, 12, out=[].append, candidates=cands, settings=settings) == 'fedprism_s2b'
+
+
+def test_compare_excludes_not_paired_runs(tmp_path):
+    """V6a (patch 0024): a run made before the 0007c evaluation flags is listed as NOT PAIRED and appears in no table."""
+    import subprocess
+    for k in (0, 1):
+        _sel_run(tmp_path, 'main', 'fedhello', k, [0.45] * 12, paired=True)
+        _sel_run(tmp_path, 'main', 'fedprism_s2b', k, [0.50] * 12, paired=True)
+    _sel_run(tmp_path, 'main', 'fedprism_kalman_v1', 0, [0.90] * 12)   # pre-0007c
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'analysis' / 'compare_cp10.py'
+    out = subprocess.run([sys.executable, str(script), str(tmp_path / 'log')], capture_output=True, text=True,
+                         check=True).stdout
+    assert 'NOT PAIRED (pre-0007c evaluation flags), excluded from every table of setting main: fedprism_kalman_v1' in out
+    tables = out.split('excluded from every table')[1].split('\n', 1)[1]
+    assert not any(x.strip().startswith('fedprism_kalman_v1') for x in tables.splitlines()) and '0.89' not in tables

@@ -1,22 +1,87 @@
-# V6b CPU smoke run on FAKE data (offline wrapper, 200 random images per class): exercises the code path only; the real check runs in validation.sbatch
+# V6b CPU smoke run on FAKE data (offline wrapper, 200 random images per class): exercises the code path only; the real check runs on CIFAR-100 (docs/VALIDATION.md V6b)
 saved split data/dataset/cifar100/cifar100_dict_users.pik (load_partition reads it if present, relative to the working directory): absent: the split is drawn per seed
   confirm_main seed 5: client partition identical in all 7 arms: True
   confirm_main seed 5: FIM proxy indices identical in all 7 arms: True
   confirm_main seed 5: evaluation set size per arm [500]: identical True
-    dataset property: 0 training images (after FIM removal) equal a test image exactly
-    FIM proxy: 100 images; equal to a test image: 0; in a client's training data: 0; in the training split after removal: 0 (only possible through duplicate images)
-    FIM indices: 100 distinct of 100; training split 19900 images after their removal
-  confirm_k5 seed 5: client partition identical in all 7 arms: True
-  confirm_k5 seed 5: FIM proxy indices identical in all 7 arms: True
-  confirm_k5 seed 5: evaluation set size per arm [500]: identical True
-    dataset property: 0 training images (after FIM removal) equal a test image exactly
-    FIM proxy: 100 images; equal to a test image: 0; in a client's training data: 0; in the training split after removal: 0 (only possible through duplicate images)
-    FIM indices: 100 distinct of 100; training split 19900 images after their removal
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 0, client data 19900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
+  confirm_main seed 6: client partition identical in all 7 arms: True
+  confirm_main seed 6: FIM proxy indices identical in all 7 arms: True
+  confirm_main seed 6: evaluation set size per arm [500]: identical True
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 0, client data 19900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
+  confirm_r500 seed 5: client partition identical in all 7 arms: True
+  confirm_r500 seed 5: FIM proxy indices identical in all 7 arms: True
+  confirm_r500 seed 5: evaluation set size per arm [500]: identical True
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 0, client data 19900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
+  confirm_r500 seed 6: client partition identical in all 7 arms: True
+  confirm_r500 seed 6: FIM proxy indices identical in all 7 arms: True
+  confirm_r500 seed 6: evaluation set size per arm [500]: identical True
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 0, client data 19900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
   main seed 0: client partition identical in all 3 arms: True
   main seed 0: FIM proxy indices identical in all 3 arms: True
   main seed 0: evaluation set size per arm [500]: identical True
-    dataset property: 0 training images (after FIM removal) equal a test image exactly
-    FIM proxy: 100 images; equal to a test image: 0; in a client's training data: 0; in the training split after removal: 0 (only possible through duplicate images)
-    FIM indices: 100 distinct of 100; training split 14900 images after their removal
-    validation hold-out: 5000 images; equal to a test image: 0; in a client's data: 0; equal to a FIM image: 0
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 5000, client data 14900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in the FIM proxy: 0
+    dataset fact: hold-out images equal to a test image: 0
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
+  main seed 1: client partition identical in all 3 arms: True
+  main seed 1: FIM proxy indices identical in all 3 arms: True
+  main seed 1: evaluation set size per arm [500]: identical True
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 5000, client data 14900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in the FIM proxy: 0
+    dataset fact: hold-out images equal to a test image: 0
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
+  k5 seed 0: client partition identical in all 3 arms: True
+  k5 seed 0: FIM proxy indices identical in all 3 arms: True
+  k5 seed 0: evaluation set size per arm [500]: identical True
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 5000, client data 14900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in the FIM proxy: 0
+    dataset fact: hold-out images equal to a test image: 0
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
+  k5 seed 1: client partition identical in all 3 arms: True
+  k5 seed 1: FIM proxy indices identical in all 3 arms: True
+  k5 seed 1: evaluation set size per arm [500]: identical True
+    index mapping to the original training split reproduces the code's sets (pixel check): train True, FIM True, hold-out True
+    INDEX level (original training indices): FIM 100 distinct, hold-out 5000, client data 14900 (0 indices held by more than one client); FIM & clients 0, hold-out & clients 0, hold-out & FIM 0 -> disjoint
+    the test split is a separate CIFAR-100 split: no training index can be a test index; the evaluation set is the whole test split (500 images)
+    dataset fact: 0 duplicate image(s) inside the test split; 0 original training image(s) equal a test image; 0 extra copies inside the training split
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: hold-out images with an identical image at a DIFFERENT index in the FIM proxy: 0
+    dataset fact: hold-out images equal to a test image: 0
+    dataset fact: FIM proxy images with an identical image at a DIFFERENT index in client data: 0
+    dataset fact: FIM proxy images equal to a test image: 0
 V6b split and leakage: PASS

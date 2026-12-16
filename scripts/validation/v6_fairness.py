@@ -4,7 +4,8 @@ evaluation protocol). Reads the run manifests and rounds.jsonl; prints every dif
 
   python scripts/validation/v6_fairness.py log/ [--settings confirm_main ...]
 
-Documented differences that are not failures: method-specific keys (prism_alloc, prism_agg, prism_kalman,
+Runs that are NOT PAIRED (cp10_runs.is_paired: made before the 0007c evaluation flags) are excluded from the check
+and listed separately; they are in no paired table and no decision. Documented differences that are not failures: method-specific keys (prism_alloc, prism_agg, prism_kalman,
 prism_stage2, server_momentum, server_lr, fedhera_*, prism_d_*), and the original-engine arm (fedhello_original),
 whose schedule is the global np.random stream by design and whose split is checked by v6_split.py (it writes no
 partition hash). Runs made before the partition hash was logged (patch 0022) are reported as 'no hash'.
@@ -15,7 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts' / 'analysis'))
-from cp10_runs import load_runs  # noqa: E402
+from cp10_runs import is_paired, load_runs  # noqa: E402
 
 SHARED_ARGS = ['round', 'tau', 'local_lr', 'batch_size', 'num_users', 'num_selected_users', 'heterogeneous_group',
                'heterogeneous_group0_lora', 'heterogeneous_group1_lora', 'heterogeneous_group2_lora', 'lora_layer',
@@ -33,7 +34,11 @@ def check(runs, settings=None, out=print):
             continue
         groups[(s, k)][a] = r
     n_bad = 0
+    unpaired = []
     for (s, k), arms in sorted(groups.items()):
+        for a in [a for a, r in arms.items() if not is_paired(r)]:   # pre-0007c runs: in no paired table, no decision
+            unpaired.append(f'{s}/{a}/seed {k} (job {arms[a].get("job")})')
+            del arms[a]
         eng = {a: r for a, r in arms.items() if r['man'].get('engine') != 'original'}
         msgs = []
         for key in SHARED_ARGS:
@@ -64,6 +69,9 @@ def check(runs, settings=None, out=print):
         nohash = sum(1 for r in eng.values() if r['man'].get('partition_sha256') is None)
         out(f'  {s:22s} seed {k}: {len(arms)} arms' + (f' ({nohash} without partition hash)' if nohash else '')
             + (' -> same split, schedule and shared flags' if not msgs else ' -> DIFFERENCES: ' + ' | '.join(msgs)))
+    if unpaired:
+        out(f'  NOT PAIRED (pre-0007c evaluation flags; excluded from the check and from every paired table): '
+            f'{len(unpaired)} run(s): ' + ', '.join(unpaired))
     out(f'V6a: {len(groups)} groups, {n_bad} with differences -> {"PASS" if n_bad == 0 else "FAIL"}')
     return n_bad == 0
 

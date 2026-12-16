@@ -19,7 +19,7 @@ import argparse
 import statistics
 from collections import defaultdict
 
-from cp10_runs import FEDPRISM, gpu_model, load_runs
+from cp10_runs import FEDPRISM, gpu_model, is_paired, load_runs
 
 ARM_ORDER = ['fedprism_s2', 'fedprism_s2b', 'fedprism_kalman_v1', 'fedprism_s1', 'fedprism_nokalman', 'fedprism_nokalman_step055',
              'fedhello', 'fedhello_step055', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedhello_fedavgm']
@@ -66,9 +66,16 @@ def main():
     if not runs:
         raise SystemExit('no runs found')
     by_setting = defaultdict(dict)
+    unpaired = defaultdict(list)
     for (s, arm, k), r in runs.items():
         if a.settings is None or s in a.settings:
+            if not is_paired(r):   # V6a (patch 0024): pre-0007c evaluation flags -> never in a table or a paired difference
+                unpaired[s].append(f'{arm} seed {k} (job {r.get("job")})')
+                continue
             by_setting[s][(arm, k)] = r
+    for s in sorted(unpaired):
+        print(f'NOT PAIRED (pre-0007c evaluation flags), excluded from every table of setting {s}: '
+              + ', '.join(sorted(unpaired[s])))
 
     order = lambda x: (x not in SETTINGS, SETTINGS.index(x) if x in SETTINGS else 0, x)  # noqa: E731
     for s in sorted(by_setting, key=order):

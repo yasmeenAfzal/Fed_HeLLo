@@ -69,3 +69,13 @@ Proposed by Yasmeen, recorded here before the runs:
    The claim requires the bootstrap 95% CI lower bound of FedPRISM to exceed the published value + 1.0 point.
 5. Our own pre-registered claims (docs/PRISM.md) stay on the last-10 mean; both metrics are reported everywhere.
 6. Seeds: to be fixed in this section before the runs (proposal: 0-2, as r500), with no optional stopping.
+
+## CIFAR-100 dataset facts (validation_6844639, V6b; the same for every arm, not a property of the code)
+Exact pixel duplicates in the HF `cifar100` splits, as reported by the V6b checker on Aoraki (2026-12-16):
+- 2 duplicate images inside the test split;
+- 10 training images equal a test image exactly;
+- the development validation hold-out (5,000 training images, fixed seed) contains 1 image equal to a test image and,
+  in the first checker run, 3 images whose identical copies are in a client's training data (index-level check
+  pending, docs/VALIDATION.md "Job validation_6844639").
+Every arm trains and evaluates on the same splits, so these duplicates affect all arms alike; they are reported in the
+paper as dataset properties. The confirmation runs use no hold-out.

@@ -91,7 +91,8 @@ fi
 if has split; then
   echo "== V6b data split and leakage (real CIFAR-100, CPU)"
   CUDA_VISIBLE_DEVICES="" python scripts/validation/v6_split.py \
-    --settings confirm_main confirm_budget_3_6_12 confirm_k5 confirm_r500 --seeds 5 --dev main \
+    --settings confirm_main confirm_budget_3_6_12 confirm_k5 confirm_r500 --seeds 5 6 7 8 9 \
+    --dev main budget_3_6_12 k5 --dev-seeds 0 1 2 3 4 \
     2>"$OUT/v6_split.err" | grep -v "smp =>\|=> .* shares\|train split size\|train classes" | tee "$OUT/v6_split.txt" \
     ; [ "${PIPESTATUS[0]}" -eq 0 ] || fail "V6b"
 fi
