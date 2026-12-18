@@ -42,6 +42,11 @@ FAMILY = {'fedprism', 'fedhello_fixed', 'fedhello_fedavgm_m05', 'fedhello_fedavg
 DEFAULT_LAYERS = {'confirm_main': [6, 9, 12], 'confirm_budget_3_6_12': [3, 6, 12], 'confirm_k5': [6, 9, 12],
                   'confirm_r500': [6, 9, 12]}
 TIER_NAMES = ['low', 'mid', 'high']
+FIT_TOL = 0.05   # CP-10d 0028 (Yasmeen, 2026-12-18): FITS = peak <= budget x 1.05 (the budget's own arm must pass)
+
+
+def fits(v, b, tol=FIT_TOL):
+    return v <= b * (1.0 + tol)
 DOWN_FAMILY = F.LAYERS * F.BYTES_PER_LAYER_R16       # the global LoRA (24 modules, r 16, fp32) per client-round
 
 
@@ -306,7 +311,9 @@ def memory(profiles, out):
             'readings: AS IMPLEMENTED (this code: lr = 0 groups, gradients to layer 0, LocalUpdateExactFreeze), '
             'TRUE FREEZING with the top k layers (smallest), TRUE FREEZING with a set containing layer 0 (largest; the '
             'Fed-HeLLo allocator can assign such a set, so a device of that tier must hold it). FITS = peak allocated '
-            '<= budget.\n')
+            f'<= budget x {1 + FIT_TOL:.2f} (tolerance {100 * FIT_TOL:.0f}% of the budget); the overshoot over the budget '
+            'is shown in MiB and %. The AS-IMPLEMENTED reading is the verdict; the true-freezing columns are context '
+            'only (that loop is not what any arm runs).\n')
         out('| setting | tier | budget as implemented | budget true top-k | budget true with 0 | arm | arm peak | '
             'vs implemented | vs true top-k | vs true with 0 |')
         out('|---|---|---|---|---|---|---|---|---|---|')
@@ -315,25 +322,29 @@ def memory(profiles, out):
                 b_impl = cs[f'impl_fixed_k{k}_top']['peak_allocated']
                 b_top = cs[f'true_k{k}_top']['peak_allocated']
                 b_w0 = cs[f'true_k{k}_with0']['peak_allocated']
-                for arm, key in (('fedhera_m1', f'fedhera_m1_{m1key}_t{g}'), ('fedhera_m2', f'fedhera_m2_t{g}'),
-                                 ('fedprism / fixed / m05 / m09', f'impl_fixed_k{k}_top'),
-                                 ('fedhello_original', f'impl_original_k{k}')):
+                arms = [('fedhera_m1', f'fedhera_m1_{m1key}_t{g}'), ('fedhera_m2', f'fedhera_m2_t{g}'),
+                        ('fedprism / fixed / m05 / m09', f'impl_fixed_k{k}_top'),
+                        ('fedhello_original', f'impl_original_k{k}')]
+                arms += [(f'fedprism_r{r}', f'impl_fixed_k{k}_top_r{r}') for r in (32, 64)
+                         if f'impl_fixed_k{k}_top_r{r}' in cs]
+                for arm, key in arms:
                     v = cs[key]['peak_allocated']
 
                     def cmp(b):
                         d = v - b
-                        return f"{'FITS' if v <= b else 'DOES NOT FIT'} ({d / 2**20:+,.0f} MiB, {100 * d / b:+.1f}%)"
+                        return f"{'FITS' if fits(v, b) else 'DOES NOT FIT'} ({d / 2**20:+,.0f} MiB, {100 * d / b:+.1f}%)"
                     out(f'| {sname} | {TIER_NAMES[g]} ({k}) | {fmt_mib(b_impl)} | {fmt_mib(b_top)} | {fmt_mib(b_w0)} '
                         f'| {arm} | {fmt_mib(v)} | {cmp(b_impl)} | {cmp(b_top)} | {cmp(b_w0)} |')
-                    if arm.startswith('fedhera'):
-                        verdicts.append((meta.get('gpu'), sname, TIER_NAMES[g], arm, v <= b_impl, v <= b_top, v <= b_w0))
+                    if arm.startswith('fedhera') or arm.startswith('fedprism_r'):
+                        verdicts.append((meta.get('gpu'), sname, TIER_NAMES[g], arm, fits(v, b_impl), fits(v, b_top),
+                                         fits(v, b_w0), 100 * (v - b_impl) / b_impl))
         out('')
     if verdicts:
-        out('### Verdict: do fedhera_m1 and fedhera_m2 fit each tier\'s budget?\n')
+        out(f'### Verdict (as implemented, {100 * FIT_TOL:.0f}% tolerance; true freezing for context only)\n')
         yn = {True: 'fits', False: 'DOES NOT fit'}
-        for gpu, sname, tn, arm, a, b, c in verdicts:
-            out(f'- {gpu}, {sname}, {tn} tier, {arm}: {yn[a]} the as-implemented budget; {yn[b]} the true-freezing '
-                f'top-k budget; {yn[c]} the true-freezing budget with layer 0.')
+        for gpu, sname, tn, arm, a, b, c, pct in verdicts:
+            out(f'- {gpu}, {sname}, {tn} tier, {arm}: {yn[a]} the as-implemented budget ({pct:+.1f}%); context: '
+                f'{yn[b]} the true-freezing top-k budget, {yn[c]} the true-freezing budget with layer 0.')
         out('')
 
 

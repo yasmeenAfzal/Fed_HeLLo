@@ -1,0 +1,9 @@
+_base_ : ['./cp10_fedhera_m2.yaml']
+# Arm FedHera M2 + PRISM aggregation (CP-10d 0028, Stage B1, pre-registered in docs/PRISM_R.md): FedHera's client side
+# at its native tiers (M2) unchanged; the server update of each module is the PRISM per-layer estimator over the clients
+# that trained it (r_main > 0) with the frozen FedPRISM stage flags (S2, as cp10_fedprism.yaml). Inclusion is
+# deterministic (pi = 1). Identical to cp10_fedhera_prismagg_m1.yaml except fedhera_tiers native.
+fedhera_agg: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2

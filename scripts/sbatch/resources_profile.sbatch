@@ -5,6 +5,10 @@
 # else on the GPU. Submit (you run this; one job; the second line only if you also want the RTX6000 numbers):
 #   GPU=L40S    scripts/sbatch/submit_gpu.sh scripts/sbatch/resources_profile.sbatch
 #   GPU=RTX6000 scripts/sbatch/submit_gpu.sh scripts/sbatch/resources_profile.sbatch
+# CP-10d 0028 (B1b): RANKS="32 64" adds the FedPRISM client at LoRA ranks 32 and 64 (8 more configurations, alpha = r):
+#   RANKS="32 64" TIME=$(scripts/sbatch/time_from_job.sh <Stage A profile job> 2) GPU=L40S \
+#     scripts/sbatch/submit_gpu.sh scripts/sbatch/resources_profile.sbatch
+#   (factor 2 = 1.5 x 37 / 29 configurations, rounded up)
 # Output: log/resources_profile_<job>/profile.json and the table in resources_profile_<job>.out.
 # Last line: "== PROFILE PASS|FAIL". Then, on the login node (CPU):
 #   python scripts/resources/resource_audit.py log/ --profile log/resources_profile_<job>/profile.json --out resources_audit.md
@@ -38,7 +42,7 @@ OUT="log/resources_profile_${SLURM_JOB_ID}"
 mkdir -p "$OUT"
 T0=$(date +%s)
 accelerate launch --config_file "$ACC_CFG" scripts/resources/profile_memory.py --out "$OUT/profile.json" \
-  --batch-size 128 --steps 3
+  --batch-size 128 --steps 3 ${RANKS:+--ranks $RANKS}
 RC=$?
 echo "== profile exit $RC, $(( $(date +%s) - T0 )) s"
 if [ "$RC" = "0" ] && [ -s "$OUT/profile.json" ]; then

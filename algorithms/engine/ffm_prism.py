@@ -47,6 +47,9 @@ Config keys (YAML; defaults in PRISM_DEFAULTS):
                    so the global head stays at its initialisation). true: every arm uploads the head and the server
                    applies a sample-weighted FedAvg of the head deltas (after server_step / FedAvgM, which act on
                    the LoRA update only). Not part of the CP-10d selection runs.
+  prism_lora_r     default none (= rank 16 through the original model_setup). An integer: LoRA rank of the model
+                   (utils/lora_rank.model_setup_rank; prism_lora_alpha default = the rank, i.e. alpha / r = 1 as at
+                   r 16); the global RNG is left as model_setup leaves it, so runs stay paired with r 16. CP-10d 0028
   prism_save_lora  save the global LoRA tensors after each of the first N rounds to <run_dir>/lora_r<t>.pt (guard test)
   prism_val_holdout  number of CIFAR-100 training images held out as a validation set (0 = off). The set is
                    stratified (equal count per class), drawn from the ORIGINAL training indices with a fixed
@@ -84,6 +87,7 @@ PRISM_DEFAULTS = dict(
     prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
     prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
     prism_stage2=None, prism_ess_guard=False, prism_d_mode='none', prism_d_beta=0.0, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
+    prism_lora_r=None, prism_lora_alpha=None,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -275,7 +279,13 @@ def ffm_prism(args):
     args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = parts
     tl['data_ready'] = time.time()
     args.logger.info('num. of users:{}'.format(len(dict_users)), main_process_only=True)
-    args, net_glob, global_model, args.dim = model_setup(args)
+    if cfg['prism_lora_r'] is None:
+        args, net_glob, global_model, args.dim = model_setup(args)
+    else:   # CP-10d 0028 (B1b): LoRA rank option; RNG left as model_setup leaves it (utils/lora_rank.py)
+        from utils.lora_rank import model_setup_rank
+        args, net_glob, global_model, args.dim = model_setup_rank(
+            args, int(cfg['prism_lora_r']),
+            cfg['prism_lora_alpha'] if cfg['prism_lora_alpha'] is not None else int(cfg['prism_lora_r']))
     args.logger.info('model dim: ' + str(args.dim), main_process_only=True)
     tl['model_ready'] = time.time()
     data_loader_list = []

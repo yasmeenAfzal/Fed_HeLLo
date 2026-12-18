@@ -11,6 +11,7 @@ Configurations (k = layer budget 3 / 6 / 9 / 12; "top" = the top k layers, "with
                           train locally with this code; they differ only on the server), both layer sets
   true_k{k}_{top,with0}   HYPOTHETICAL true freezing: the same loop, but requires_grad = False outside the k layers and
                           AdamW over the trained parameters only (the reading of "memory to train k of 12 layers")
+  impl_fixed_k{k}_top_r{r}  (--ranks, CP-10d 0028) the FedPRISM client at LoRA rank r (alpha = r)
   fedhera_m1_{main,budget}_t{g} / fedhera_m2_t{g}   the FedHera port: PrefixTail installed on all 24 modules with the
                           tier's (r_main, r_tot) all-module targets (utils/fedhera_port.tier_targets) spread as evenly
                           as integers allow, then LocalUpdateExactFreeze.lora_tuning with every layer trainable, as
@@ -52,8 +53,9 @@ class _Log:
         pass
 
 
-def build_model(tiny):
-    """The CP-10 model: transformers ViT-base + peft LoRA exactly as utils/model_utils.model_setup (ViT branch).
+def build_model(tiny, rank=16):
+    """The CP-10 model: transformers ViT-base + peft LoRA exactly as utils/model_utils.model_setup (ViT branch);
+    rank != 16: utils/lora_rank.model_setup_rank (alpha = rank, as the B1b arms).
     --tiny: the same wrapping on a 12-layer ViT with hidden size 32 (CPU dry run)."""
     from peft import LoraConfig, get_peft_model
     labels = {f'c{i}': i for i in range(100)}
@@ -64,11 +66,15 @@ def build_model(tiny):
         m = ViTForImageClassification(ViTConfig(hidden_size=32, num_hidden_layers=12, num_attention_heads=2,
                                                 intermediate_size=64, image_size=32, patch_size=16, num_labels=100,
                                                 label2id=labels, id2label=id2label))
-        cfg = LoraConfig(r=16, lora_alpha=16, target_modules=['query', 'value'], lora_dropout=0.1, bias='none',
+        cfg = LoraConfig(r=rank, lora_alpha=rank, target_modules=['query', 'value'], lora_dropout=0.1, bias='none',
                          modules_to_save=['classifier'])
         return get_peft_model(m, cfg), 32, 'tiny ViT (hidden 32), random weights'
-    from utils.model_utils import model_setup
     a = _Args(model='google/vit-base-patch16-224-in21k', label2id=labels, id2label=id2label, device='cpu')
+    if rank != 16:
+        from utils.lora_rank import model_setup_rank
+        _, net, _, _ = model_setup_rank(a, rank, rank)
+        return net, 224, f'google/vit-base-patch16-224-in21k via utils.lora_rank.model_setup_rank (r {rank})'
+    from utils.model_utils import model_setup
     _, net, _, _ = model_setup(a)
     return net, 224, 'google/vit-base-patch16-224-in21k via utils.model_utils.model_setup'
 
@@ -97,9 +103,12 @@ def spread(total, n):
     return [base + (1 if i < extra else 0) for i in range(n)]
 
 
-def configs(ks, settings):
+def configs(ks, settings, ranks=()):
     from utils import fedhera_port as fh
     out = []
+    for r in ranks:   # CP-10d 0028 (B1b): FedPRISM at rank r = LocalUpdateExactFreeze on the rank-r model
+        for k in ks:
+            out.append(dict(name=f'impl_fixed_k{k}_top_r{r}', kind='exact', k=k, set='top', rank=r))
     for k in ks:
         out.append(dict(name=f'impl_original_k{k}', kind='original', k=k, set='top'))
         for s in ('top', 'with0'):
@@ -271,21 +280,27 @@ def main(argv=None):
     ap.add_argument('--tiny', action='store_true', help='CPU dry run on a tiny ViT (no memory numbers)')
     ap.add_argument('--only', default=None, help='regex on configuration names')
     ap.add_argument('--no-flop-counter', action='store_true')
+    ap.add_argument('--ranks', type=int, nargs='*', default=[],
+                    help='also profile the FedPRISM client at these LoRA ranks (B1b: 32 64)')
     a = ap.parse_args(argv)
     dev = torch.device('cuda' if torch.cuda.is_available() and not a.tiny else 'cpu')
     base, img, src = build_model(a.tiny)
     base.to('cpu')
+    bases = {16: base}
     resident = sum(p.numel() * p.element_size() for p in base.parameters()) + \
         sum(b.numel() * b.element_size() for b in base.buffers())
     settings = {'main': [6, 9, 12], 'budget': [3, 6, 12]}
     rows = []
-    cs = configs([3, 6, 9, 12], settings)
+    cs = configs([3, 6, 9, 12], settings, a.ranks)
     if a.only:
         cs = [c for c in cs if re.search(a.only, c['name'])]
     import peft
     import transformers
     for c in cs:
-        r = run_one(base, c, dev, a.batch_size, a.steps, img, not a.no_flop_counter)
+        rk = c.get('rank', 16)
+        if rk not in bases:
+            bases[rk] = build_model(a.tiny, rk)[0].to('cpu')
+        r = run_one(bases[rk], c, dev, a.batch_size, a.steps, img, not a.no_flop_counter)
         rows.append(r)
         pk = '-' if r['peak_allocated'] is None else f"{r['peak_allocated'] / 2**20:.0f} MiB"
         print(f"{r['name']:24s} peak {pk:>10s}  with_grad {r['params_with_grad']:>9,d}  "

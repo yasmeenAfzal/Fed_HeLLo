@@ -10,10 +10,25 @@ changed. Every number in the final tables comes from one of three sources, and e
 | ANALYTIC | Fed-HeLLo-family bytes, parameter counts, FLOPs | `scripts/resources/flops.py` (pure arithmetic, tested against the real model) |
 | MEASURED | peak GPU memory of one client's local training | `scripts/sbatch/resources_profile.sbatch` -> `profile.json` |
 
-The numbers written in THIS file are only the analytic ones (computed in the sandbox with the scripts above, at the
-code of this patch). The logged and measured numbers are not here yet: they come from the commands below, run on
-Aoraki, and nothing about them is guessed. In particular, **whether FedHera M1 / M2 fit each tier's memory budget is
-not decided in this document; the profile job decides it and the audit prints the verdict.**
+The numbers written in THIS file are the analytic ones (computed in the sandbox with the scripts above) and the
+outcome Yasmeen reported from her run of the audit (quoted, with her numbers, in the next section). The full logged and
+measured tables are in her `resources_audit.md` (step 2 below).
+
+## Stage A outcome and framing (decided by Yasmeen, 2026-12-18)
+
+- **Framing: communication-constrained.** Peak memory of local training is dominated by activations and is nearly
+  equal for all arms as the code runs: in her profile FedHera's peak is +3.5% over the Fed-HeLLo-family client's. This
+  is expected from the code: every arm back-propagates to layer 0 (see "Key fact" below), so the activations of all 12
+  layers are kept by every arm, and the LoRA factors, gradients and AdamW states are a few MiB.
+- **No arm is said to violate a memory budget.** The fit checker uses a tolerance of 5% of the budget (FITS = peak <=
+  1.05 x budget; `resource_audit.FIT_TOL`), so that fedhello_original passes its own budget, and it reports every
+  overshoot in MiB and %. The verdict is the as-implemented reading; the true-freezing numbers are context only (they
+  describe a loop no arm runs).
+- **Download.** FedPRISM downloads more than FedHera M1: 23.6 vs 14.6 MB per round in her audit. Reason: a
+  Fed-HeLLo-family client must receive the global LoRA of all 24 modules at rank 16 (2,359,296 bytes per client,
+  whatever its tier), while a FedHera client receives only its r_tot SVD components (M1: 8 / 12 / 16 all-module ranks
+  in main). Upload per tier is matched by construction of M1.
+- The second (RTX PRO 6000) profile is optional: allocated memory is device-independent at this precision.
 
 ## Commands (you run these)
 
@@ -27,6 +42,7 @@ not decided in this document; the profile job decides it and the audit prints th
    GPU=L40S    scripts/sbatch/submit_gpu.sh scripts/sbatch/resources_profile.sbatch
    GPU=RTX6000 scripts/sbatch/submit_gpu.sh scripts/sbatch/resources_profile.sbatch     # optional
    ```
+   FedPRISM at LoRA rank 32 / 64 (Stage B1b, docs/PRISM_R.md): add `RANKS="32 64"` (8 more configurations).
    Pass line: `== PROFILE PASS (log/resources_profile_<job>/profile.json)` (last line of `resources_profile_<job>.out`).
 
 2. Audit (login node, CPU, reads logs only, seconds):
@@ -126,7 +142,7 @@ and are read from the logs by the audit, which supersedes this table):
 | M2 mid | 8 | 48 | 294,912 | 7,077,888 | 72.18 |
 | M2 high | 16 | 64 | 589,824 | 9,437,184 | 72.75 |
 
-Reading of the analytic part only: as implemented, every arm's local compute per sample is within 2.7% of every
+Reading of the analytic part only (memory: see the outcome section above): as implemented, every arm's local compute per sample is within 2.7% of every
 other's (70.84-72.75 GFLOPs); M1 uploads what the Fed-HeLLo family uploads per tier by construction, and M2 uploads 4x.
 Under true freezing a Fed-HeLLo low-tier client could need as little as 52.99 (main) or 43.79 (budget) GFLOPs per
 sample; FedHera cannot, because every layer trains. Whether that translates into a memory difference is what the profile
@@ -143,7 +159,8 @@ measures.
   the bytes_up cross-check (rounds equal / differ).
 - **D** Measured peak memory per configuration, then per setting and tier: the three budgets (as implemented, true top-k,
   true with layer 0), each arm's peak, FITS / DOES NOT FIT with the difference in MiB and %, and a plain verdict list
-  for fedhera_m1 and fedhera_m2. FITS means peak allocated <= budget; no tolerance is applied.
+  for fedhera_m1, fedhera_m2 (and fedprism_r32 / r64 when the profile has them). FITS means peak allocated <= 1.05 x
+  budget (5% tolerance); the verdict is the as-implemented reading, the true-freezing columns are context only.
 
 Profile configurations -> arms: `impl_fixed_k{k}_*` = fedprism, fedhello_fixed, m05, m09 (identical local training; they
 differ only on the server); `impl_original_k{k}` = fedhello_original; `fedhera_m1_{main,budget}_t{g}`,

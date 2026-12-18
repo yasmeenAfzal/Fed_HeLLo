@@ -1,0 +1,6 @@
+_base_ : ['./cp10_fedprism.yaml']
+# Arm FedPRISM r64 (CP-10d 0028, Stage B1b, pre-registered in docs/PRISM_R.md): the FROZEN S2 method of
+# cp10_fedprism.yaml, unchanged except the LoRA rank: r = 64, alpha = 64 (alpha / r = 1, as alpha 16 / r 16 in every
+# other arm). Same depth tiers as the setting, same seeds, schedule, hold-out and evaluation.
+prism_lora_r: 64
+prism_lora_alpha: 64

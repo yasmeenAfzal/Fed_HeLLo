@@ -143,16 +143,21 @@ def test_memory_verdict(tmp_path):
         for g in range(3):
             peaks[f'fedhera_m1_{s}_t{g}'] = 990 * MiB
     for g in range(3):
-        peaks[f'fedhera_m2_t{g}'] = 1010 * MiB
+        peaks[f'fedhera_m2_t{g}'] = 1060 * MiB
+    peaks['impl_fixed_k6_top_r64'] = 1040 * MiB      # +4%: inside the 5% tolerance
     p = tmp_path / 'profile.json'
     _fake_profile(p, peaks)
     lines = []
     RA.memory([str(p)], lines.append)
     txt = '\n'.join(lines)
-    assert 'FAKE GPU, main / k5 / r500, low tier, fedhera_m1: fits the as-implemented budget; DOES NOT fit the ' \
-           'true-freezing top-k budget; fits the true-freezing budget with layer 0.' in txt
-    assert 'FAKE GPU, budget_3_6_12, high tier, fedhera_m2: DOES NOT fit the as-implemented budget; DOES NOT fit ' \
-           'the true-freezing top-k budget; DOES NOT fit the true-freezing budget with layer 0.' in txt
+    assert 'FAKE GPU, main / k5 / r500, low tier, fedhera_m1: fits the as-implemented budget (-1.0%); context: ' \
+           'DOES NOT fit the true-freezing top-k budget, fits the true-freezing budget with layer 0.' in txt
+    assert 'FAKE GPU, budget_3_6_12, high tier, fedhera_m2: DOES NOT fit the as-implemented budget (+6.0%); ' \
+           'context: DOES NOT fit the true-freezing top-k budget, DOES NOT fit the true-freezing budget with layer 0.' \
+        in txt
+    assert 'FAKE GPU, main / k5 / r500, low tier, fedprism_r64: fits the as-implemented budget (+4.0%)' in txt
+    assert '| fedhello_original | 1,000 | FITS (+0 MiB, +0.0%)' in txt
+    assert RA.fits(1.05, 1.0) and not RA.fits(1.0501, 1.0)
 
 
 def test_profile_tiny_cpu(tmp_path):
