@@ -1095,3 +1095,25 @@ device model; otherwise it prints "FAMILY INCOMPLETE ... WITHHELD" (Holm is defi
 implements the pre-registered family, it does not change it). The primary family (vs fedhello_original, vs
 fedhello_fixed) does not depend on the FedHera arms; the FedHera comparisons stay WITHHELD until their resubmitted
 runs finish, and the same command is simply run again.
+
+## FINAL CONFIRMATION result (2026-12-18, recorded verbatim; source confirm_results.txt in Yasmeen's repo root)
+Recorded as reported by Yasmeen, verbatim; no method change follows from it.
+"Final confirmation (confirm_results.txt in repo root) - record verbatim in docs/PRISM.md, no method changes:
+vs fedhello_original: main +10.8, budget +17.8, r500 +9.4 SIGNIFICANT; k5 +5.0 n.s.
+vs fedhello_fixed: budget +3.1 SIGNIFICANT; main +1.7, r500 +3.9, k5 -2.6 n.s.
+vs fedavgm_m05: all n.s. (main -0.5, budget +1.5, k5 -6.0, r500 +2.0).
+vs fedhera_m1: main +11.0, budget +11.9, r500 +12.8 SIGNIFICANT; k5 n.s.
+vs fedhera_m2: FedPRISM is 9-26 points WORSE everywhere -> pre-registered "beats FedHera" NOT met."
+Her results log (2026-12-18) gives the paired margins in points with 95% CIs where stated:
+| Baseline | main | budget_3_6_12 | k5 | r500 (n=3) |
+|---|---|---|---|---|
+| Fed-HeLLo original code (PRIMARY) | +10.8 sig [8.3, 13.3] | +17.8 sig [12.0, 23.6] | +5.0 n.s. [-6.1, 12.4] | +9.4 sig [7.7, 11.7] |
+| Fed-HeLLo + our fixes (PRIMARY, ablation) | +1.7 n.s. [-0.0, 3.3] | +3.1 sig [1.6, 4.5] | -2.6 n.s. | +3.9 n.s. (p_holm 0.095) |
+| FedAvgM m0.5/lr0.5 (on fixed Fed-HeLLo) | -0.5 n.s. | +1.5 n.s. | -6.0 n.s. | +2.0 n.s. |
+| FedAvgM m0.9/lr0.1 | +7.8 sig | +18.7 sig | +3.9 n.s. | +1.7 n.s. |
+| FedHera M1 (matched upload) | +11.0 sig | +11.9 sig | +2.6 n.s. | +12.8 sig |
+| FedHera M2 (native tiers, ~4x upload) | -15.0 | -25.9 | -21.4 | -9.4 |
+Her readings, verbatim: "Most of that gain comes from the framework fixes (freeze fix etc.); FedPRISM's own aggregation
+contribution over fixed Fed-HeLLo is significant only in budget (+3.1); main +1.7 just misses the bar." "FedPRISM is
+level with simple server momentum (FedAvgM m0.5) on fixed Fed-HeLLo." "Pre-registered "beats FedHera" (needs M1 AND
+M2) is NOT met". Next: resource audit of every arm per tier (docs/RESOURCES.md); no accuracy runs.
