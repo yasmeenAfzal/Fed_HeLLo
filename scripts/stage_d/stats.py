@@ -1,0 +1,166 @@
+"""Stage D significance (CP-10d 0035, docs/STAGE_D.md; also `python scripts/analysis/significance.py --stage-d`).
+Same statistics as CP-10 (scripts/analysis/significance.py): endpoint = the dataset's primary test metric (accuracy,
+LEDGAR macro-F1, NI / Dolly ROUGE-L of greedy generation), mean of the last 10 rounds; paired by (setting, seed);
+a pair enters only if both runs are complete, RNG-isolated and ran on the same device model.
+
+PRIMARY: one family per baseline B in registry.PRIMARY_BASELINES (fedhello_original is fedhello_fixed on NI / Dolly):
+  FedPRISM - B on the main setting of each of the 5 datasets, Holm across the 5 datasets; a claim per dataset when
+  margin >= 0.010, one-sided paired t p_holm < 0.05 and bootstrap 95% CI lower bound > 0. Wilcoxon reported.
+SECONDARY (same rule, each family Holm across its settings): S1 per baseline across the other splits / RoC 1:1:1 of all
+  datasets; S2 per other baseline across the 5 main settings; S3 per reference across the CIFAR CP-10 settings.
+A family's verdicts are WITHHELD until every pre-registered pair of it is complete (Holm needs the whole family).
+Best-over-rounds differences are reported next to the endpoint (not part of a verdict). FedPRISM = the recorded B4
+winner (docs/B4_RECORD.json); the analysis refuses to run without it.
+Power (per dataset): from the MEASURED SD of paired differences of the runs given with --power-seeds (e.g. development
+seeds 0-4 of Stage C runs), the minimum margin detectable at 5 seeds, alpha 0.05 and Holm-first 0.05 / 5.
+"""
+import argparse
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import registry as R  # noqa: E402
+
+sys.path.insert(0, os.path.join(R.REPO, 'scripts', 'analysis'))
+import significance as S  # noqa: E402
+from cp10_runs import load_runs  # noqa: E402
+
+
+def families(winner):
+    """[(family name, label, method result arm, [(setting_key, baseline result arm, [seeds])...])]"""
+    fp = R.result_arm(winner)
+    fams = []
+    for b in R.PRIMARY_BASELINES:
+        fams.append(('PRIMARY', f'FedPRISM - {b}', fp,
+                     [(f'{ds}/{R.MAIN[ds]}', R.result_arm(R.baseline_arm(ds, b)), R.SEEDS_FULL) for ds in R.DATASETS]))
+    planned = R.jobs(winner, check=False)
+    s1 = {}
+    for j in planned:
+        if j['block'] == 'S1' and j['arm'] != winner:
+            s1.setdefault(j['arm'], {}).setdefault(j['setting_key'], set()).add(j['seed'])
+    for b in R.PRIMARY_BASELINES:
+        members = []
+        for ds in R.DATASETS:
+            arm = R.baseline_arm(ds, b)
+            for key, seeds in sorted(s1.get(arm, {}).items()):
+                if key.startswith(ds + '/'):
+                    members.append((key, R.result_arm(arm), sorted(seeds)))
+        fams.append(('SECONDARY S1', f'FedPRISM - {b} (other splits, RoC 1:1:1)', fp, members))
+    for a in R.S2_ARMS:
+        members = [(f'{ds}/{R.MAIN[ds]}', R.result_arm(a), R.SEEDS_FULL) for ds in R.DATASETS
+                   if not (a.endswith('_original') and ds not in R.mc.ORIGINAL_OK)]
+        fams.append(('SECONDARY S2', f'FedPRISM - {a}', fp, members))
+    for a in R.S3_ARMS:
+        members = sorted({(j['setting_key'], R.result_arm(a)) for j in planned if j['block'] == 'S3'})
+        members = [(k, arm, sorted({j['seed'] for j in planned if j['block'] == 'S3' and j['setting_key'] == k}))
+                   for k, arm in members]
+        fams.append(('SECONDARY S3', f'FedPRISM - {a} (CIFAR-100 CP-10 settings)', fp, members))
+    return fams
+
+
+def best_over_rounds(run):
+    xs = [e.get('test_acc') for e in run['ev'] if e.get('test_acc') is not None]
+    return max(xs) if xs else None
+
+
+def family_rows(runs, fp, members):
+    rows, ps, diffs, best = [], [], [], []
+    want = have = 0
+    for key, ref, seeds in members:
+        Rs = {(a, k): r for (s, a, k), r in runs.items() if s == key and k in seeds}
+        d, skipped = S.paired(Rs, fp, ref)
+        want += len(seeds)
+        have += len(d)
+        b = {}
+        for k in d:
+            x, y = best_over_rounds(Rs[(fp, k)]), best_over_rounds(Rs[(ref, k)])
+            if x is not None and y is not None:
+                b[k] = x - y
+        diffs.append(d)
+        best.append(b)
+        ps.append(S.t_one_sided(list(d.values()))[1])
+        rows.append((key, ref, skipped))
+    adj = S.holm(ps)
+    out = []
+    for (key, ref, skipped), d, b, pa in zip(rows, diffs, best, adj):
+        r = S.test_row(d, pa)
+        r.update(setting=key, ref=ref, skipped=skipped,
+                 best_mean=float(np.mean(list(b.values()))) if b else None)
+        out.append(r)
+    complete = have == want
+    if not complete:
+        for r in out:
+            r['verdict'] = 'WITHHELD'
+    return out, complete, have, want
+
+
+def report(runs, winner, out=print, only=None):
+    fp = R.result_arm(winner)
+    out(f'################ Stage D significance (pre-registered, docs/STAGE_D.md): FedPRISM = {winner} ({fp}); '
+        f'margin >= {S.MARGIN:.3f}, one-sided paired t p_holm < {S.ALPHA}, bootstrap 95% CI lower bound > 0; '
+        'endpoint: primary test metric, mean of the last 10 rounds')
+    res = []
+    for fam, label, arm, members in families(winner):
+        if only and not fam.startswith(only):
+            continue
+        rows, complete, have, want = family_rows(runs, arm, members)
+        res.append((fam, label, rows, complete))
+        out(f'  -- {fam}: {label}  (Holm across {len(members)} settings)')
+        if not complete:
+            out(f'     FAMILY INCOMPLETE: {have} of {want} pre-registered pairs; verdicts WITHHELD')
+        for r in rows:
+            for k, why in sorted(r['skipped'].items()):
+                out(f'     WARNING: {r["setting"]} seed {k} left out: {why}')
+            out(f'     {r["setting"]:28s} vs {r["ref"]:20s} n={r["n"]} mean {S._f(r["mean"])} sd {S._f(r["sd"], ".4f")} '
+                f'p {S._f(r["p"], ".4f")} p_holm {S._f(r["p_holm"], ".4f")} wilcoxon_p {S._f(r["wilcoxon_p"], ".4f")} '
+                f'CI [{S._f(r["ci_lo"])}, {S._f(r["ci_hi"])}] best-over-rounds {S._f(r["best_mean"])} -> {r["verdict"]}')
+    out('  NOT SIGNIFICANT means the data do not support the claim at this n; it is not evidence of no effect.')
+    return res
+
+
+def power(runs, winner, seeds, out=print):
+    fp = R.result_arm(winner)
+    a1, a2 = S.ALPHA, S.ALPHA / len(R.DATASETS)
+    out(f'\n################ power per dataset (main setting): measured SD of paired differences, seeds {seeds}; '
+        f'minimum margin detectable with {S.POWER:.0%} power at 5 seeds (alpha {a1}, Holm-first {a2:.3f})')
+    rows = []
+    for ds in R.DATASETS:
+        key = f'{ds}/{R.MAIN[ds]}'
+        Rs = {(a, k): r for (s, a, k), r in runs.items() if s == key and k in seeds}
+        for b in R.PRIMARY_BASELINES:
+            ref = R.result_arm(R.baseline_arm(ds, b))
+            d, _ = S.paired(Rs, fp, ref)
+            if len(d) < 2:
+                out(f'  {ds:20s} {fp} - {ref:20s} n={len(d)}: not enough pairs')
+                continue
+            sd = float(np.std(list(d.values()), ddof=1))
+            m1, m2 = S.mde(sd, n=5, alpha=a1), S.mde(sd, n=5, alpha=a2)
+            need = S.seeds_needed(sd, alpha=a2)
+            rows.append((ds, ref, len(d), sd, m1, m2, need))
+            out(f'  {ds:20s} {fp} - {ref:20s} n={len(d)} sd {sd:.4f} MDE@5 {S._f(m1, ".4f")} (Holm-first '
+                f'{S._f(m2, ".4f")}) seeds for MDE <= {S.MARGIN:.3f}: {need if need else "> 50"}')
+    return rows
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('paths', nargs='+')
+    ap.add_argument('--family', choices=['PRIMARY', 'SECONDARY'], help='only these families')
+    ap.add_argument('--power-seeds', type=int, nargs='*', default=[0, 1, 2, 3, 4])
+    ap.add_argument('--b4-record', default=R.B4_RECORD)
+    a = ap.parse_args(argv)
+    rec, why = R.read_b4(a.b4_record)
+    if rec is None:
+        print(f'!! {why}: the Stage D analysis needs the recorded B4 winner')
+        return 3
+    runs = load_runs(a.paths, verbose=False)
+    report(runs, rec['winner'], only=a.family)
+    power(runs, rec['winner'], a.power_seeds)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

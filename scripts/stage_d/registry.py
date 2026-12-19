@@ -1,0 +1,152 @@
+"""Stage D (final confirmation) registry, CP-10d 0035: the PRE-REGISTERED run set of docs/STAGE_D.md in code, used by
+the planner (plan.py), the single submit script (submit_stage_d.sh) and the analysis (stats.py,
+`significance.py --stage-d`). DRAFT until Yasmeen freezes docs/STAGE_D.md; nothing here may change after the first
+Stage D run starts. Method slot: FedPRISM = the winner of B4, read from docs/B4_RECORD.json (record_b4.py)."""
+import json
+import os
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, 'scripts', 'stage_c'))
+import make_configs as mc  # noqa: E402
+
+# STAGE_D_B4_RECORD: another path for the record (tests only)
+B4_RECORD = os.environ.get('STAGE_D_B4_RECORD') or os.path.join(REPO, 'docs', 'B4_RECORD.json')
+# B4 candidate set (docs/PRISM_R.md "B4 update"); config arm name -> description
+CANDIDATES = {'fedprism': 'FedPRISM r16 (frozen S2)', 'fedprism_r32': 'FedPRISM r32', 'fedprism_r64': 'FedPRISM r64',
+              'fedhera_prismagg_m2': 'FedHera + PRISM (M2 client side)', 'fedprism_r': 'FedPRISM-R'}
+# the run loader names runs of sc_fedprism / cp10_fedprism by their flags (scripts/analysis/cp10_runs.canonical_arm)
+RESULT_ARM = {'fedprism': 'fedprism_s2'}
+
+SEEDS_FULL = [10, 11, 12, 13, 14]      # fresh; never used before Stage D
+SEEDS_SHORT = [10, 11, 12]             # secondary 500-round and LLM settings (decided here, before any run)
+DATASETS = ['cifar100', 'ledgar', 'domainnet121', 'natural_instruction', 'dolly15k']
+MAIN = mc.main_settings()              # {dataset: '<split>_roc631'}
+
+# PRIMARY family: FedPRISM - B on each dataset's main setting, Holm across the 5 datasets, one family per B
+PRIMARY_BASELINES = ['fedhello_original', 'fedra', 'hetlora', 'fedhera_m2', 'fedhera_m1', 'fedplora']
+# the unmodified original engine has no causal-LM path: on NI / Dolly the fedhello_original slot is fedhello_fixed
+# (Fed-HeLLo through the fedprism engine with the shared fixes); flagged in docs/STAGE_D.md as an open decision
+LLM_SUBSTITUTE = {'fedhello_original': 'fedhello_fixed'}
+# SECONDARY S2: other baselines and the fixed ablation (fedhello_fixed) on the main settings
+S2_ARMS = ['fedhello_fixed', 'straggler', 'exclusive', 'flexlora', 'flora', 'flexlora_samples', 'flora_samples',
+           'fedhello_fedavgm_m05', 'straggler_original', 'exclusive_original']
+# SECONDARY S3: the CIFAR-100 CP-10 settings (budget 3/6/12, k = 5, 500 rounds), confirmation-style configs
+S3_SETTINGS = ['staged_budget_3_6_12', 'staged_k5', 'staged_r500']   # = confirm_* configs, own folders
+S3_ARMS = ['fedhello_original', 'fedhello_fixed']
+
+MARGIN, ALPHA = 0.010, 0.05            # same bar as CP-10 (docs/PRISM.md); metric scale 0-1 for every dataset
+TIME_FACTOR = 2.0                      # time limit = measured per-round time x rounds x 2
+MIN_HOURS, MIN_HOURS_500 = 8.0, 16.0   # minimum limits; 500-round jobs 16 h
+PACK_LLM = 1                           # NI / Dolly: one arm per job
+
+
+def baseline_arm(ds, b):
+    return LLM_SUBSTITUTE.get(b, b) if ds in mc.LLM else b
+
+
+def result_arm(arm):
+    return RESULT_ARM.get(arm, arm)
+
+
+def config_arm(result):
+    inv = {v: k for k, v in RESULT_ARM.items()}
+    return inv.get(result, result)
+
+
+def stage_c_config(ds, setting, arm):
+    return f'experiments/stage_c/{ds}/{setting}/sc_{arm}.yaml'
+
+
+def cp10_config(setting, arm):
+    return f'experiments/fedprism_cp10/{setting}/cp10_{arm}.yaml'
+
+
+def exists(rel):
+    return os.path.exists(os.path.join(REPO, 'config', rel))
+
+
+def read_b4(path=B4_RECORD):
+    """(record, None) when docs/B4_RECORD.json exists and is valid, else (None, reason)."""
+    if not os.path.exists(path):
+        return None, f'B4 has not been recorded ({os.path.relpath(path, REPO)} does not exist; scripts/stage_d/record_b4.py)'
+    try:
+        rec = json.load(open(path))
+    except json.JSONDecodeError as e:
+        return None, f'{path}: not valid JSON ({e})'
+    for k in ('winner', 'recorded_by', 'date', 'b4_report', 'b4_report_sha256'):
+        if not rec.get(k):
+            return None, f'{path}: missing {k!r}'
+    if rec['winner'] not in CANDIDATES:
+        return None, f"{path}: winner {rec['winner']!r} is not a B4 candidate ({', '.join(CANDIDATES)})"
+    miss = missing_configs(rec['winner'])
+    if miss:
+        return None, f"winner {rec['winner']!r} has no config for {len(miss)} Stage D runs, e.g. {miss[0]}"
+    return rec, None
+
+
+def missing_configs(winner):
+    return sorted({j['config'] for j in jobs(winner, check=False) if not exists(j['config'])})
+
+
+def _setting_key_sc(ds, setting):
+    return f'{ds}/{setting}'
+
+
+def jobs(winner, check=True, blocks=('P', 'S1', 'S2', 'S3')):
+    """Every Stage D run: dict(block, dataset, setting_key, config, arm (config name), result_arm, seed), de-duplicated
+    on (config, seed); the first block that needs a run owns it."""
+    out, seen = [], set()
+
+    def add(block, ds, key, cfg, arm, seeds):
+        for s in seeds:
+            if (cfg, s) in seen:
+                continue
+            seen.add((cfg, s))
+            out.append(dict(block=block, dataset=ds, setting_key=key, config=cfg, arm=arm, result_arm=result_arm(arm),
+                            seed=s))
+    for ds in DATASETS:
+        main = MAIN[ds]
+        arms = [winner] + [baseline_arm(ds, b) for b in PRIMARY_BASELINES]
+        if 'P' in blocks:
+            for a in arms:
+                add('P', ds, _setting_key_sc(ds, main), stage_c_config(ds, main, a), a, SEEDS_FULL)
+        if 'S2' in blocks:
+            for a in S2_ARMS:
+                if a.endswith('_original') and ds not in mc.ORIGINAL_OK:
+                    continue
+                add('S2', ds, _setting_key_sc(ds, main), stage_c_config(ds, main, a), a, SEEDS_FULL)
+        if 'S1' in blocks:
+            for split in mc.DATASETS[ds]['splits']:
+                for roc in mc.ROC:
+                    setting = f'{split}_{roc}'
+                    if setting == main:
+                        continue
+                    seeds = SEEDS_SHORT if (ds in mc.LLM or rounds(stage_c_config(ds, setting, winner)) >= 500) \
+                        else SEEDS_FULL
+                    for a in arms:
+                        add('S1', ds, _setting_key_sc(ds, setting), stage_c_config(ds, setting, a), a, seeds)
+    if 'S3' in blocks:
+        for st in S3_SETTINGS:
+            seeds = SEEDS_SHORT if rounds(cp10_config(st, 'fedprism')) >= 500 else SEEDS_FULL
+            for a in [winner] + S3_ARMS:
+                add('S3', 'cifar100', st, cp10_config(st, a), a, seeds)
+    if check:
+        miss = sorted({j['config'] for j in out if not exists(j['config'])})
+        if miss:
+            raise FileNotFoundError(f'{len(miss)} Stage D configs missing, e.g. {miss[0]}')
+    return out
+
+
+_ROUNDS = {}
+
+
+def rounds(rel):
+    """The config's round count (mmengine, as main.py reads it)."""
+    if rel not in _ROUNDS:
+        from mmengine.config import Config
+        p = os.path.join(REPO, 'config', rel)
+        if not os.path.exists(p):   # a candidate without configs (FedPRISM-R): use the setting's fedprism config
+            p = os.path.join(os.path.dirname(p), os.path.basename(p).split('_')[0] + '_fedprism.yaml')
+        _ROUNDS[rel] = int(Config.fromfile(p).round)
+    return _ROUNDS[rel]

@@ -1,0 +1,5 @@
+_base_ : ['../confirm_budget_3_6_12/cp10_fedprism.yaml']
+# Stage D block S3 (CP-10d 0035, docs/STAGE_D.md): B4 candidate fedprism_r32 = confirm_budget_3_6_12/cp10_fedprism.yaml
+# plus exactly the flags of fedprism_cp10/main/cp10_fedprism_r32.yaml (B1 / B1b).
+prism_lora_r: 32
+prism_lora_alpha: 32

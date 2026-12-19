@@ -1,0 +1,218 @@
+"""Stage D tooling (CP-10d 0035, docs/STAGE_D.md): registry, B4 gate, planner (device split, time limits, GPU-hours,
+refusals), the single submit script's refusal, the S3 configs, and the significance families on real tiny runs made
+through main.py. No mocks; the only synthetic inputs are measurement files in the smoke.json format (a CPU cannot
+produce GPU timings)."""
+import json
+import os
+import subprocess
+import sys
+from collections import Counter, defaultdict
+
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, 'tests'))
+sys.path.insert(0, os.path.join(REPO, 'scripts', 'stage_d'))
+import registry as R  # noqa: E402
+import plan as P  # noqa: E402
+
+PY = sys.executable
+
+
+def test_registry_run_set():
+    for w in ('fedprism', 'fedprism_r32', 'fedprism_r64', 'fedhera_prismagg_m2'):
+        assert R.missing_configs(w) == [], w
+        jobs = R.jobs(w)
+        seeds = {j['seed'] for j in jobs}
+        assert seeds <= set(R.SEEDS_FULL) and not seeds & set(range(10))      # fresh seeds only
+        assert len({(j['config'], j['seed']) for j in jobs}) == len(jobs)
+        prim = [j for j in jobs if j['block'] == 'P']
+        assert len(prim) == len(R.DATASETS) * (1 + len(R.PRIMARY_BASELINES)) * len(R.SEEDS_FULL)
+        for ds in R.mc.LLM:     # no original engine on the LLMs: fedhello_fixed takes its slot
+            arms = {j['arm'] for j in prim if j['dataset'] == ds}
+            assert 'fedhello_original' not in arms and 'fedhello_fixed' in arms
+        assert {j['result_arm'] for j in prim if j['arm'] == w} == {R.result_arm(w)}
+    assert R.missing_configs('fedprism_r')          # FedPRISM-R has no configs: it cannot be recorded or run
+    assert R.result_arm('fedprism') == 'fedprism_s2'
+    # the counts quoted in docs/STAGE_D.md
+    c = Counter(j['block'] for j in R.jobs('fedprism'))
+    assert dict(c) == {'P': 175, 'S1': 525, 'S2': 220, 'S3': 39}
+    doc = open(os.path.join(REPO, 'docs', 'STAGE_D.md')).read()
+    assert 'Total 959 runs' in doc and all(f'| {n} |' in doc for n in (175, 525, 220, 39))
+
+
+def test_stage_d_configs_generated():
+    p = subprocess.run([PY, os.path.join(REPO, 'scripts/stage_d/make_configs.py'), '--check'], capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout
+    from mmengine.config import Config
+    d = os.path.join(REPO, 'config/experiments/fedprism_cp10')
+    c = Config.fromfile(os.path.join(d, 'staged_k5/cp10_fedprism_r32.yaml'))
+    base = Config.fromfile(os.path.join(d, 'confirm_k5/cp10_fedprism.yaml'))
+    assert c.prism_lora_r == 32 and c.prism_val_holdout == 0 and c.prism_eval_schedule == 'every'
+    assert {k for k in c.keys() if c[k] != base.get(k)} == {'prism_lora_r', 'prism_lora_alpha'}
+    for s in ('budget_3_6_12', 'k5', 'r500'):     # same configs as the frozen confirmation folders, which stay untouched
+        for a in ('fedprism', 'fedhello_original', 'fedhello_fixed'):
+            assert Config.fromfile(os.path.join(d, f'staged_{s}/cp10_{a}.yaml')).to_dict() == \
+                Config.fromfile(os.path.join(d, f'confirm_{s}/cp10_{a}.yaml')).to_dict()
+
+
+def _meas_all(s=10.0):
+    meas = {}
+    for j in R.jobs('fedprism_r32'):
+        for g in P.GPUS:
+            meas[(j['setting_key'], j['arm'], g)] = (s, 'test input')
+    return meas
+
+
+def test_planner_devices_times_hours():
+    jobs = P.build('fedprism_r32', _meas_all(10.0))
+    groups = defaultdict(set)
+    per_ds = defaultdict(Counter)
+    for j in jobs:
+        groups[(j['dataset'], j['setting_key'], j['seed'])].add(j['gpu'])
+    for (ds, _, _), g in groups.items():
+        assert len(g) == 1                          # one device model per (dataset, setting, seed) group
+        per_ds[ds][next(iter(g))] += 1
+    for ds, c in per_ds.items():
+        assert abs(c['L40S'] - c['RTX6000']) <= 1, (ds, c)
+    for j in jobs:
+        assert len(j['runs']) <= (R.PACK_LLM if j['dataset'] in R.mc.LLM else 2)
+        floor = 16.0 if j['rounds'] >= 500 else 8.0
+        assert j['expected_h'] == pytest.approx(j['rounds'] * 10.0 / 3600)
+        assert j['limit_h'] == pytest.approx(max(floor, 2 * j['expected_h']))
+    # a slow arm: 500 rounds x 100 s x 2 = 27.8 h -> 1-03:47:00
+    meas = _meas_all(10.0)
+    key = ('ledgar/pat10_roc631', 'fedra', 'L40S')
+    meas[key] = (100.0, 'test input')
+    j = [x for x in P.build('fedprism_r32', meas) if x['setting_key'] == key[0] and 'fedra' in x['arms']
+         and x['gpu'] == 'L40S'][0]
+    assert j['time'] == '1-03:47:00' and j['limit_h'] == pytest.approx(2 * 500 * 100 / 3600)
+    assert P.hms(8.0) == '08:00:00' and P.hms(24.0) == '1-00:00:00'
+    lines = []
+    tot = P.summary(P.build('fedprism_r32', _meas_all(10.0)), out=lines.append)
+    assert tot[4] == 0 and tot[2] > 0 and any(x.startswith('| TOTAL') for x in lines)
+
+
+def test_planner_lookup_rules():
+    meas = {('ledgar/pat10_roc631', 'fedra', 'RTX6000'): (5.0, 'x')}
+    assert P.lookup(meas, 'ledgar/pat10_roc631', 'fedra', 'RTX6000', 'ledgar', False) == (5.0, 'measured')
+    assert P.lookup(meas, 'ledgar/pat10_roc631', 'fedra', 'L40S', 'ledgar', False) == (5.0, 'other GPU (RTX6000)')
+    assert P.lookup(meas, 'ledgar/iid_roc111', 'fedra', 'L40S', 'ledgar', False) == (None, 'UNMEASURED')
+    assert P.lookup(meas, 'ledgar/iid_roc111', 'fedra', 'L40S', 'ledgar', True)[1].startswith('proxy: main')
+    m3 = {('confirm_k5', 'fedhello_fixed', 'L40S'): (7.0, 'x')}
+    assert P.lookup(m3, 'staged_k5', 'fedhello_fixed', 'L40S', 'cifar100', False) == \
+        (7.0, 'measured (confirm_k5, same config)')
+    jobs = P.build('fedprism_r32', {})
+    lines = []
+    tot = P.summary(jobs, out=lines.append)
+    assert tot[4] == len(jobs) and tot[2] == 0 and any('NO measurement' in x for x in lines)
+
+
+def _smoke_file(tmp_path, s=12.0):
+    rows = []
+    for j in R.jobs('fedprism_r32', blocks=('P', 'S1', 'S2')):     # smoke.json covers the Stage C tree only
+        ds, setting = j['setting_key'].split('/')
+        for g in ('NVIDIA L40S', 'NVIDIA RTX PRO 6000 Blackwell Server Edition'):
+            rows.append(dict(dataset=ds, setting=setting, arm=j['arm'], ok=True, gpu=g, s_round_full=s))
+    f = tmp_path / 'smoke.json'
+    f.write_text(json.dumps(rows))
+    return str(f)
+
+
+def test_b4_gate_record_and_emit(tmp_path):
+    rec = tmp_path / 'B4_RECORD.json'
+    env = dict(os.environ, STAGE_D_B4_RECORD=str(rec))
+    run = lambda *a: subprocess.run([PY] + list(a), cwd=REPO, env=env, capture_output=True, text=True)  # noqa: E731
+    p = run('scripts/stage_d/plan.py', '--check-b4')
+    assert p.returncode == 3 and 'not been recorded' in p.stdout
+    smoke = _smoke_file(tmp_path)
+    p = run('scripts/stage_d/plan.py', '--emit', str(tmp_path / 'j.tsv'), '--winner', 'fedprism_r32', '--smoke', smoke)
+    assert p.returncode == 3 and not (tmp_path / 'j.tsv').exists()
+    p = run('scripts/stage_d/plan.py', '--winner', 'fedprism_r32', '--smoke', smoke)
+    assert p.returncode == 0 and 'PLANNING ONLY' in p.stdout and '| TOTAL |' in p.stdout
+    rep = tmp_path / 'b4_report.txt'
+    rep.write_text('B4 verdict (test input)\n')
+    p = run('scripts/stage_d/record_b4.py', '--winner', 'fedprism_r', '--report', str(rep), '--by', 'test')
+    assert p.returncode == 2 and 'no config' in p.stdout and not rec.exists()
+    p = run('scripts/stage_d/record_b4.py', '--winner', 'fedprism_r32', '--report', str(tmp_path / 'nope'), '--by', 't')
+    assert p.returncode == 2 and not rec.exists()
+    p = run('scripts/stage_d/record_b4.py', '--winner', 'fedprism_r32', '--report', str(rep), '--by', 'test')
+    assert p.returncode == 0 and json.loads(rec.read_text())['winner'] == 'fedprism_r32'
+    p = run('scripts/stage_d/record_b4.py', '--winner', 'fedprism', '--report', str(rep), '--by', 'test')
+    assert p.returncode == 2 and json.loads(rec.read_text())['winner'] == 'fedprism_r32'   # a record is final
+    assert run('scripts/stage_d/plan.py', '--check-b4').returncode == 0
+    p = run('scripts/stage_d/plan.py', '--emit', str(tmp_path / 'none.tsv'))       # no measurements
+    assert p.returncode == 4 and not (tmp_path / 'none.tsv').exists()
+    p = run('scripts/stage_d/plan.py', '--emit', str(tmp_path / 'j.tsv'), '--smoke', smoke)   # S3 unmeasured
+    assert p.returncode == 4 and not (tmp_path / 'j.tsv').exists()
+    p = run('scripts/stage_d/plan.py', '--emit', str(tmp_path / 'j.tsv'), '--smoke', smoke, '--blocks', 'P,S1,S2')
+    assert p.returncode == 0, p.stdout
+    lines = (tmp_path / 'j.tsv').read_text().splitlines()
+    assert lines[0].startswith('job\tgpu\ttime')
+    assert len(lines) - 1 == len(P.build('fedprism_r32', _meas_all(), blocks=('P', 'S1', 'S2')))
+    assert all(x.split('\t')[1] in ('L40S', 'RTX6000') for x in lines[1:])
+    assert {int(x.split('\t')[3]) for x in lines[1:]} == set(R.SEEDS_FULL)
+
+
+def test_submit_script_refuses_without_b4(tmp_path):
+    for f in ('scripts/stage_d/submit_stage_d.sh', 'scripts/sbatch/stage_d_pack.sbatch'):
+        assert subprocess.run(['bash', '-n', os.path.join(REPO, f)]).returncode == 0
+    env = dict(os.environ, STAGE_D_B4_RECORD=str(tmp_path / 'missing.json'), PATH=os.path.dirname(PY) + os.pathsep +
+               os.environ.get('PATH', ''))
+    p = subprocess.run(['bash', os.path.join(REPO, 'scripts/stage_d/submit_stage_d.sh'), '--go'], env=env,
+                       capture_output=True, text=True)
+    assert p.returncode == 3 and 'refused' in p.stdout
+    sb = open(os.path.join(REPO, 'scripts/sbatch/stage_d_pack.sbatch')).read()
+    for must in ('--signal=USR1@600', 'conda.sh', 'PYTHONNOUSERSITE=1', 'PYTHONUNBUFFERED=1',
+                 'HF_HOME=/projects/sciences/computing/afzya097/hf_cache', 'assert_gpu_model', 'plan.py --check-b4'):
+        assert must in sb, must
+
+
+def test_significance_stage_d_refuses_without_b4(tmp_path):
+    env = dict(os.environ, STAGE_D_B4_RECORD=str(tmp_path / 'missing.json'))
+    p = subprocess.run([PY, os.path.join(REPO, 'scripts/analysis/significance.py'), str(tmp_path), '--stage-d'],
+                       env=env, capture_output=True, text=True)
+    assert p.returncode == 3 and 'B4' in p.stdout
+
+
+def test_families_structure():
+    import stats
+    fams = stats.families('fedprism_r32')
+    prim = [f for f in fams if f[0] == 'PRIMARY']
+    assert [f[1] for f in prim] == [f'FedPRISM - {b}' for b in R.PRIMARY_BASELINES]
+    for _, _, arm, members in prim:
+        assert arm == 'fedprism_r32' and len(members) == 5 and all(m[2] == R.SEEDS_FULL for m in members)
+    orig = [f for f in prim if f[1].endswith('fedhello_original')][0][3]
+    assert {m[0].split('/')[0]: m[1] for m in orig}['dolly15k'] == 'fedhello_fixed'
+    assert stats.families('fedprism')[0][2] == 'fedprism_s2'
+
+
+@pytest.fixture(scope='module')
+def env(tmp_path_factory):
+    import stage_c_fixtures as fx
+    return fx.build(tmp_path_factory.mktemp('stage_d_fx'))
+
+
+def test_family_rows_on_real_runs(env, tmp_path):
+    """Real tiny runs through main.py at fresh seeds; a complete mini-family gives a verdict, an incomplete one is
+    WITHHELD, and runs on different device models would be left out by the shared pairing rule."""
+    from test_stage_c import run_main
+    import stats
+    sys.path.insert(0, os.path.join(REPO, 'scripts', 'analysis'))
+    from cp10_runs import load_runs
+    for arm in ('fedprism', 'fedra'):
+        for seed in (10, 11):
+            p, rd = run_main(tmp_path, env, 'ledgar', arm, seed=seed)
+            assert p.returncode == 0 and rd, p.stderr[-3000:]
+    runs = load_runs([tmp_path], verbose=False)
+    key = 'ledgar/pat10_roc631'
+    assert {(a, k) for (s, a, k) in runs if s == key} == {('fedprism_s2', 10), ('fedprism_s2', 11), ('fedra', 10),
+                                                         ('fedra', 11)}
+    rows, complete, have, want = stats.family_rows(runs, 'fedprism_s2', [(key, 'fedra', [10, 11])])
+    assert complete and have == want == 2 and rows[0]['n'] == 2 and rows[0]['verdict'] != 'WITHHELD'
+    assert rows[0]['best_mean'] is not None
+    rows, complete, have, want = stats.family_rows(runs, 'fedprism_s2', [(key, 'fedra', [10, 11, 12])])
+    assert not complete and (have, want) == (2, 3) and rows[0]['verdict'] == 'WITHHELD'
+    lines = []
+    res = stats.report(runs, 'fedprism', out=lines.append, only='PRIMARY')
+    assert all(not complete for _, _, _, complete in res) and any('WITHHELD' in x for x in lines)

@@ -1,0 +1,7 @@
+_base_ : ['../confirm_budget_3_6_12/cp10_fedhera_m2.yaml']
+# Stage D block S3 (CP-10d 0035, docs/STAGE_D.md): B4 candidate fedhera_prismagg_m2 = confirm_budget_3_6_12/cp10_fedhera_m2.yaml
+# plus exactly the flags of fedprism_cp10/main/cp10_fedhera_prismagg_m2.yaml (B1 / B1b).
+fedhera_agg: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2

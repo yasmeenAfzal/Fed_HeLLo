@@ -22,6 +22,9 @@ Secondary claims (each with the same rules, Holm across settings within the clai
 Confirmation (CP-10d 0020, docs/PRISM.md "S2j"): after the S2j decision FedPRISM is frozen, and every final claim
 is run on fresh seeds 5-9; the bar above applies to those runs only (--confirmation --fedprism <frozen arm>).
 Seeds 0-4 are development results.
+Stage D (CP-10d 0035, docs/STAGE_D.md): `--stage-d` runs scripts/stage_d/stats.py: per baseline, FedPRISM (the
+recorded B4 winner) - B on the main setting of each of the 5 datasets, Holm across the datasets, the same bar;
+secondary families; verdicts withheld until a family is complete; power per dataset.
 Power: from the MEASURED SD of paired differences per setting, the smallest margin detectable with 80% power by
 the one-sided paired t-test at N_PLAN (5) seeds, at alpha 0.05 and at the Holm first-step alpha 0.05/4.
 """
@@ -306,6 +309,10 @@ def by_setting_of(runs, seeds=None):
 
 
 def main():
+    if '--stage-d' in sys.argv[1:]:   # CP-10d 0035: the Stage D families over the 5 datasets (scripts/stage_d/stats.py)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'stage_d'))
+        import stats as stage_d_stats
+        sys.exit(stage_d_stats.main([x for x in sys.argv[1:] if x != '--stage-d']))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('paths', nargs='+')
     ap.add_argument('--power-only', action='store_true')

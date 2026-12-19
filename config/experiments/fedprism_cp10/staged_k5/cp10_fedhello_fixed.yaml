@@ -1,0 +1,2 @@
+_base_ : ['../confirm_k5/cp10_fedhello_fixed.yaml']
+# Stage D block S3 (CP-10d 0035, docs/STAGE_D.md): confirm_k5/cp10_fedhello_fixed.yaml unchanged, own folder.
