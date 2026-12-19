@@ -95,11 +95,25 @@ model_setup), identically in every arm; DomainNet's partitioner draws from the g
 * Generation length 128 new tokens and generation batch 32 (greedy output does not depend on the batch except through
   left padding).
 
+## Memory check (CP-10d 0031)
+
+`scripts/resources/profile_stage_c.py` through `scripts/sbatch/stage_c_memcheck.sbatch`, once per device model, on the
+real data and models: per dataset, 3 local steps of a top-tier FedPRISM client (every tier back-propagates to layer 0
+in this code base, so this is the worst case), the same at LoRA rank 64, a FedHera M2 top-tier client (r_main 16,
+r_tot 64 on every q / v module, plus FedHera's evaluation copy resident), and for the LLMs the causal FIM pass and greedy
+generation of the 32 longest test prompts with exactly 128 new tokens. Text datasets use their longest training
+examples. The global model stays resident on the GPU during client training, as in the engines. Verdict per row:
+FITS when peak reserved < 95% of the measured memory of the GPU the job ran on. No numbers exist yet; the fedhello env
+runs these models (peft 0.10.0 / transformers 4.31.0 support LLaMA and OPT, tested on tiny models in
+tests/test_stage_c.py), so no separate environment is needed unless the memory check says otherwise.
+
 ## Commands
 
 ```
 python scripts/data/prepare_stage_c.py                 # login node, once (downloads only)
 python scripts/data/prepare_stage_c.py --check         # offline check, prints the manifest
 python scripts/stage_c/make_configs.py --check         # configs equal the generator
-python -m pytest -q tests/test_stage_c.py              # 23 tests, CPU, about 2 min
+python -m pytest -q tests/test_stage_c.py              # 24 tests, CPU, about 2 min
+GPU=L40S    scripts/sbatch/submit_gpu.sh scripts/sbatch/stage_c_memcheck.sbatch
+GPU=RTX6000 scripts/sbatch/submit_gpu.sh scripts/sbatch/stage_c_memcheck.sbatch
 ```

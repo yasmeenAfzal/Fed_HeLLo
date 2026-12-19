@@ -256,3 +256,25 @@ def test_original_engine_refuses_instruction_data(env, tmp_path):
 def test_holdout_refused_off_cifar(env, tmp_path):
     p, _ = run_main(tmp_path, env, 'ledgar', 'fedprism', extra='prism_val_holdout = 100\n')
     assert p.returncode != 0 and 'prism_val_holdout is CIFAR-100 only' in p.stderr
+
+
+# ------------------------------------------------------------------ memory check plumbing (CP-10d 0031)
+def test_memcheck_profiler_tiny_cpu(env, tmp_path):
+    """profile_stage_c.py runs every step (3 training configurations per dataset, causal FIM and generation for the
+    LLMs) through the engines' code on the tiny offline fixtures; no memory numbers on CPU."""
+    fx.install_accuracy(tmp_path)
+    out = tmp_path / 'p.json'
+    p = subprocess.run([sys.executable, os.path.join(REPO, 'scripts/resources/profile_stage_c.py'), '--tiny',
+                        '--steps', '1', '--out', str(out)], cwd=str(tmp_path), env=dict(os.environ, **env),
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr[-3000:]
+    rows = json.load(open(out))['rows']
+    got = {(r['dataset'], r['step']) for r in rows}
+    for ds in ('ledgar', 'domainnet121', 'natural_instruction', 'dolly15k'):
+        for st in ('train_fedprism', 'train_fedprism_r64', 'train_fedhera_m2'):
+            assert (ds, st) in got
+    for ds in ('natural_instruction', 'dolly15k'):
+        assert (ds, 'fim') in got and (ds, 'generate') in got
+    r64 = [r for r in rows if r['step'] == 'train_fedprism_r64']
+    assert all(r['lora_r'] == 64 for r in r64)
+    assert all(r['fedhera_modules'] == 8 for r in rows if r['step'] == 'train_fedhera_m2' and r['dataset'] != 'domainnet121')
