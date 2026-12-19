@@ -1,8 +1,7 @@
 # Stage B: the FedHera track (development only)
 
 Pre-registered 2026-12-18 (CP-10d 0028), BEFORE any B1 / B1b run. Nothing here may change after the first B1 / B1b
-run starts, except for Yasmeen's choice of the B4 communication reading (marked OPEN below), which must also be made
-before the first run. Development runs only: no claim of the paper comes from them (claims come only from the Stage D
+run starts. Yasmeen's choice of the B4 communication reading was recorded on 2026-12-19 (upload bytes; section B4). Development runs only: no claim of the paper comes from them (claims come only from the Stage D
 fresh-seed confirmation, seeds 10-14).
 
 ## Common protocol (B1 and B1b)
@@ -92,11 +91,11 @@ keeps everything already planned (pooled validation over main + budget_3_6_12 + 
 per-tier memory <= the tier budget, ties < 0.001 go to the simpler method) and adds: communication per round <=
 FedHera M2's.
 
-**OPEN, for Yasmeen to fix before the first run: what "communication per round" counts.**
-- UPLOAD reading: bytes up per round <= M2's. r64 meets it by construction (main) and r32 meets it.
-- TOTAL reading: bytes up + bytes down per round <= M2's. r64 cannot meet it at M2's targets (1.30 x in main, 1.12 x
-  in budget_3_6_12), so under this reading r64 could win B1b and still be excluded from B4.
-`prism_r_report.py` prints both until the choice is recorded here.
+**Recorded (Yasmeen, 2026-12-19, before the B1 / B1b runs were evaluated): "communication <= M2" counts UPLOAD
+bytes.** B4 rule: bytes up per round (sum over the selected clients, mean over rounds and seeds) <= FedHera M2's, in
+each setting. Download is reported in full, next to it, and the report adds an accuracy-vs-total-bytes (up + down)
+table; neither download nor total enters the rule. Under this rule r64 is admissible at M2's targets (upload = M2 in
+main, 0.64 x in budget_3_6_12); its download (1.6 x M2 per client in expectation) is reported, not penalised.
 
 ## Commands
 

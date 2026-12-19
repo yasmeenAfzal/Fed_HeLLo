@@ -11,9 +11,9 @@ Prints
   2. the pre-registered verdicts:
        B1   fedhera_prismagg_m2 vs fedhera_m2: SUCCESS iff pooled gain > 0 and no collapse of fedhera_prismagg_m2;
        B1b  fedprism_r32 and fedprism_r64 vs fedhera_m2: SUCCESS iff pooled val > fedhera_m2's and no collapse;
-     plus the B4 communication rule for every candidate, in each setting, under both readings listed in
-     docs/PRISM_R.md (the one Yasmeen fixes is the rule): UPLOAD (bytes up per round <= FedHera M2's) and TOTAL
-     (bytes up + down per round <= FedHera M2's); per round = sum over the selected clients, mean over rounds and seeds;
+     plus the B4 communication rule for every candidate, in each setting (recorded 2026-12-19, docs/PRISM_R.md):
+     bytes UP per round <= FedHera M2's (sum over the selected clients, mean over rounds and seeds); download and
+     total are reported, not part of the rule;
   3. accuracy vs bytes: per arm and setting, pooled val, MB up / round and MB down / round (logged bytes_up; downloads:
      FedHera logged bytes_down, FedPRISM analytic = selected clients x global LoRA of 12 layers at the run's rank) and
      the per-tier upload / download of FedPRISM r vs FedHera M2's logged per-tier r_tot.
@@ -109,7 +109,8 @@ def report(runs, seeds=SEEDS, n_rounds=100, out=print):
     # bytes
     comm = {}
     out('\n== 3. accuracy vs bytes (validation; MB = 1e6 bytes, per round, mean over rounds and seeds)')
-    out(f'{"arm":22s} {"setting":14s} {"pooled val":>10s} {"MB up":>8s} {"MB down":>8s} {"up/M2":>6s} {"down/M2":>8s}')
+    out(f'{"arm":22s} {"setting":14s} {"pooled val":>10s} {"MB up":>8s} {"MB down":>8s} {"MB total":>8s} '
+        f'{"up/M2":>6s} {"down/M2":>8s} {"total/M2":>8s}')
     per_tier = {}
     for s in SETTINGS:
         for name, ra in ARMS:
@@ -124,7 +125,9 @@ def report(runs, seeds=SEEDS, n_rounds=100, out=print):
             pv = float(np.mean(v)) if all(x is not None for x in v) else None
             ref = comm.get((REF, s))
             out(f'{name:22s} {s:14s} {"-" if pv is None else f"{pv:.4f}":>10s} {up / 1e6:8.2f} {down / 1e6:8.2f} '
-                f'{"-" if not ref else f"{up / ref[0]:.2f}":>6s} {"-" if not ref else f"{down / ref[1]:.2f}":>8s}')
+                f'{(up + down) / 1e6:8.2f} {"-" if not ref else f"{up / ref[0]:.2f}":>6s} '
+                f'{"-" if not ref else f"{down / ref[1]:.2f}":>8s} '
+                f'{"-" if not ref else f"{(up + down) / (ref[0] + ref[1]):.2f}":>8s}')
     out('\n   per tier, per client (bytes; FedHera M2 = its logged r_tot, rounds >= 1; FedPRISM analytic):')
     for s in SETTINGS:
         m2 = per_tier.get((REF, s), {})
@@ -156,7 +159,7 @@ def report(runs, seeds=SEEDS, n_rounds=100, out=print):
         v = d > 0 and ok(name)
         out(f'  B1b {name} - fedhera_m2 pooled val {d:+.4f}; collapse {"none" if ok(name) else "YES"} -> '
             f'{"SUCCESS" if v else "NOT MET"}')
-    out('  B4 communication rule, per round vs FedHera M2 (UPLOAD reading: up <= M2; TOTAL reading: up + down <= M2):')
+    out('  B4 communication rule (recorded 2026-12-19): bytes UP per round <= FedHera M2\'s; down and total reported:')
     for name in ('fedprism_r16', 'fedprism_r32', 'fedprism_r64', 'fedhera_prismagg_m2'):
         res = []
         for s in SETTINGS:
@@ -164,8 +167,7 @@ def report(runs, seeds=SEEDS, n_rounds=100, out=print):
             if a and ref:
                 tot = (a[0] + a[1]) / (ref[0] + ref[1])
                 res.append(f'{s}: up {a[0] / ref[0]:.2f}x, down {a[1] / ref[1]:.2f}x, total {tot:.2f}x of M2 -> '
-                           f'UPLOAD {"meets" if a[0] <= ref[0] else "DOES NOT meet"}, '
-                           f'TOTAL {"meets" if tot <= 1.0 else "DOES NOT meet"}')
+                           f'{"meets" if a[0] <= ref[0] else "DOES NOT meet"} the rule')
         out(f'    {name}: ' + '; '.join(res))
     return 0
 

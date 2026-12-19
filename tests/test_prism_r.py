@@ -217,7 +217,8 @@ def test_report_verdicts_and_bytes(tmp_path):
     # 12 x 786,432 = +100% over that client's M2 download in this fake log
     assert 'main           fedprism_r64   low   up    4,718,592  down    9,437,184  up <= M2 (4,718,592), ' \
            'down +4,718,592 vs M2 (+100.0%)' in txt
-    assert 'fedprism_r32: main: up' in txt and 'meets' in txt
+    assert 'fedprism_r32: main: up' in txt and 'meets the rule' in txt
+    assert 'MB total' in txt and 'total/M2' in txt
 
 
 def test_report_withholds_and_collapse(tmp_path):
