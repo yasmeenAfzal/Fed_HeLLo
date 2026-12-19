@@ -109,6 +109,18 @@ FITS when peak reserved < 95% of the measured memory of the GPU the job ran on. 
 runs these models (peft 0.10.0 / transformers 4.31.0 support LLaMA and OPT, tested on tiny models in
 tests/test_stage_c.py), so no separate environment is needed unless the memory check says otherwise.
 
+## 3-round GPU smoke (CP-10d 0034)
+
+`scripts/stage_c/submit_smoke.sh` submits `scripts/sbatch/stage_c_smoke.sbatch` twice: half A of the arms on an L40S,
+half B on an RTX PRO 6000 (in each dataset the sorted arms alternate between the halves, so every dataset runs on both
+device models). Each job runs every arm of its half on each dataset's MAIN setting for 3 rounds through `main.py`,
+packed (`PACK` arms at once, default the conf's MAX_PACK; NI / Dolly `PACK_LLM`, default 1), from the committed wrapper
+configs `config/experiments/stage_c_smoke/` (the real config + `round = 3`; NI / Dolly evaluate the full test set in
+round 3 only, so that round is a measured round with the real every-round evaluation). The
+analysis loaders never match these runs. `scripts/stage_c/smoke.py check` ends with "== SMOKE PASS" or "== SMOKE FAIL"
+and prints the measured seconds per round per (dataset, arm), which set the time limits of every later Stage C job.
+The 16 h limit of the smoke itself is a cap set before any Stage C measurement exists. Not an accuracy run.
+
 ## Commands
 
 ```
