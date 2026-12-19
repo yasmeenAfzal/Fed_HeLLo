@@ -1,0 +1,7 @@
+_base_ : ['../base.yaml']
+# Stage C setting: Natural Instructions / DataJuicer-1B, split 15/1.0, RoC 1:1:1
+heterogeneous_group: [1/3, 1/3, 1/3]
+iid: 0
+noniid_type: pathological
+pat_num_cls: 15
+partition_mode: dir

@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# FedPRISM, FROZEN as S2 (docs/PRISM.md); in Stage D the method slot is the B4 winner (docs/STAGE_D.md)
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2
+weighting: uniform

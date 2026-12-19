@@ -1,0 +1,13 @@
+_base_ : ['../../cifar100_vit_lora/depthffm_fim/image_cifar100_vit_fedavg_depthffm_fim-6_9_12-bone_noniid-pat_10_dir-noprior-s50-e50.yaml']
+# Stage C base, CIFAR-100 / ViT-base: the paper config (500 rounds, batch 128, lr 0.01, 100 clients, 10 per round,
+# budgets 6/9/12, bone prior, T_RGD = T_FIM = 50); the split and RoC come from setting.yaml.
+# CP-10 shared flags, identical for every arm (as config/experiments/fedprism_cp10)
+method: fedprism
+fix_freeze_match: true
+fix_lr_decay: false
+prism_schedule: private
+# Stage C / D runs are confirmation-style: no validation hold-out, test every round, evaluation isolated from training
+prism_val_holdout: 0
+prism_eval_schedule: every
+prism_eval_isolate_rng: true
+prism_eval_stats: true

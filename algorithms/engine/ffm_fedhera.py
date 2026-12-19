@@ -46,6 +46,8 @@ from .ffm_prism import (_cfg, _args_dict, _load_partition_with_holdout, LocalUpd
 FEDHERA_DEFAULTS = dict(fedhera_tiers='matched', fedhera_safety=None, fedhera_atw=True, fedhera_atw_temperature=2.0,
                         fedhera_r0=8, fedhera_agg='fedhera')
 _MOD_RE = re.compile(r'layer\.(\d+)\.attention\.attention\.(query|value)$')
+# CP-10d 0030: the same modules in BERT (LEDGAR) and the two causal LMs (LLaMA-style, OPT); used only off CIFAR-100
+_MOD_RE_EXT = re.compile(r'layers?\.(\d+)\.(?:attention\.attention|attention\.self|self_attn)\.(query|value|q_proj|v_proj)$')
 
 
 def _fh_cfg(args):
@@ -59,11 +61,13 @@ def _fh_cfg(args):
     return c
 
 
-def lora_modules(net):
-    """{(layer, 'query'|'value'): peft LoRA Linear} of a peft ViT."""
+def lora_modules(net, ext=False):
+    """{(layer, 'query'|'value'): peft LoRA Linear} of a peft ViT (ext: also BERT, LLaMA-style and OPT models, whose
+    modules are 'query' / 'value' or 'q_proj' / 'v_proj')."""
     out = {}
+    rx = _MOD_RE_EXT if ext else _MOD_RE
     for name, m in net.named_modules():
-        mm = _MOD_RE.search(name)
+        mm = rx.search(name)
         if mm and hasattr(m, 'lora_A') and hasattr(m, 'update_layer'):
             out[(int(mm.group(1)), mm.group(2))] = m
     return out
@@ -72,7 +76,10 @@ def lora_modules(net):
 def ffm_fedhera(args):
     cfg = _cfg(args)
     fcfg = _fh_cfg(args)
-    if 'vit' not in args.model:
+    from utils import stage_c
+    ext = stage_c.is_ext(args)   # CP-10d 0030; the CIFAR-100 path is unchanged
+    stage_c.check(args, cfg)
+    if 'vit' not in args.model and not ext:
         raise NotImplementedError('the FedHera port supports the ViT path only')
     if not cfg['fix_freeze_match']:
         raise ValueError('the FedHera port trains every layer through LocalUpdateExactFreeze: set fix_freeze_match true')
@@ -81,13 +88,21 @@ def ffm_fedhera(args):
     holdout_set, holdout_idx = None, None
     if n_hold > 0:
         parts, holdout_set, holdout_idx = _load_partition_with_holdout(args, n_hold)
+    elif ext:
+        parts = stage_c.load(args)
     else:
         parts = load_partition(args)
     args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = parts
-    args, net_glob, global_model, args.dim = model_setup(args)
+    if ext:
+        args, net_glob, global_model, args.dim = stage_c.model(args, {})
+    else:
+        args, net_glob, global_model, args.dim = model_setup(args)
     tl['model_ready'] = time.time()
-    loaders = [DataLoader(DatasetSplit(dataset_train, dict_users[i], args), shuffle=True, collate_fn=vit_collate_fn,
-                          batch_size=args.batch_size) for i in range(args.num_users)]
+    if ext:
+        loaders, _ = stage_c.loaders(args, dataset_train, dict_users, None)
+    else:
+        loaders = [DataLoader(DatasetSplit(dataset_train, dict_users[i], args), shuffle=True, collate_fn=vit_collate_fn,
+                              batch_size=args.batch_size) for i in range(args.num_users)]
     group_cnt = []
     for g in range(len(args.heterogeneous_group)):
         group_cnt.append(args.num_users - sum(group_cnt) if g == len(args.heterogeneous_group) - 1
@@ -101,7 +116,7 @@ def ffm_fedhera(args):
     pc = net_glob.peft_config['default']
     alpha, dropout = float(pc.lora_alpha), float(pc.lora_dropout)
 
-    mods = lora_modules(net_glob)
+    mods = lora_modules(net_glob, ext)
     keys = sorted(mods)
     if len(keys) != 2 * l:
         raise ValueError(f'expected query and value LoRA in {l} layers, found {len(keys)} modules')
@@ -123,7 +138,7 @@ def ffm_fedhera(args):
 
     # evaluation model: base weights + Delta W, the default adapter contributes 0
     eval_net = copy.deepcopy(net_glob)
-    eval_mods = lora_modules(eval_net)
+    eval_mods = lora_modules(eval_net, ext)
     base_w = {k: eval_mods[k].weight.detach().clone() for k in keys}
     with torch.no_grad():
         for k in keys:
@@ -206,7 +221,7 @@ def ffm_fedhera(args):
                 sd = model.state_dict()
                 for k in head_keys:
                     sd[k].copy_(head_state[k].to(sd[k].device, sd[k].dtype))
-            cm = lora_modules(model)
+            cm = lora_modules(model, ext)
             pt = fh.PrefixTail()
             init = {}
             if usv is None:   # round 0: plain rank-r0 LoRA (default init) on every module, as theirs before a push
@@ -329,7 +344,11 @@ def ffm_fedhera(args):
         do_test = (cfg['prism_eval_schedule'] == 'every' or (t + 1) % int(cfg['prism_eval_test_every']) == 0
                    or t >= args.round - int(cfg['prism_eval_test_last']))
         test_acc = None
-        if do_test and cfg['prism_eval_stats']:
+        test_extra = None
+        if do_test and ext:   # primary metric of the dataset, logged as test_acc (CP-10d 0030)
+            test_acc, test_extra = stage_c.evaluate(copy.deepcopy(net), dataset_test, args, t,
+                                                    stats=bool(cfg['prism_eval_stats']))
+        elif do_test and cfg['prism_eval_stats']:
             test_acc, test_stats = prism_eval(copy.deepcopy(net), dataset_test, args, t)
         elif do_test:
             test_acc, _ = test_vit(copy.deepcopy(net), dataset_test, args, t)
@@ -369,10 +388,15 @@ def ffm_fedhera(args):
         if drift_row is not None:
             log.append('drift.jsonl', drift_row)
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})
-        log.append('eval.jsonl', {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
-                                  'best_test_acc': float(best_test_acc),
-                                  'val_acc': None if val_acc is None else float(val_acc),
-                                  'test_stats': test_stats, 'val_stats': val_stats})
+        erow = {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
+                'best_test_acc': float(best_test_acc),
+                'val_acc': None if val_acc is None else float(val_acc),
+                'test_stats': test_stats, 'val_stats': val_stats}
+        if ext:
+            from utils.eval_ext import METRIC_NAME
+            from utils.datasets_ext import task_kind
+            erow.update({'metric': METRIC_NAME[task_kind(args)], 'dataset': args.dataset, 'test_extra': test_extra})
+        log.append('eval.jsonl', erow)
         if args.accelerator.is_local_main_process:
             print(f"[FEDHERA] r={t} loss={train_loss:.4f} test={'-' if test_acc is None else f'{test_acc:.4f}'} "
                   f"val={'-' if val_acc is None else f'{val_acc:.4f}'} up={bytes_up / 2**20:.1f}MB "

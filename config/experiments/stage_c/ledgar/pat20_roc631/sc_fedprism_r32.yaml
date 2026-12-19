@@ -1,0 +1,9 @@
+_base_ : ['./setting.yaml']
+# B4 candidate: frozen S2 FedPRISM with LoRA rank 32 (alpha 32: alpha / r as at the default rank 16)
+prism_alloc: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2
+weighting: uniform
+prism_lora_r: 32
+prism_lora_alpha: 32

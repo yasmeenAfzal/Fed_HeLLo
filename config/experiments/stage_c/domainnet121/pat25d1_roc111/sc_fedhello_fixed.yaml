@@ -1,0 +1,6 @@
+_base_ : ['./setting.yaml']
+# Fed-HeLLo (bone prior + FIM allocation, plain average) through the fedprism engine, shared fix flags
+prism_alloc: fedhello
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform

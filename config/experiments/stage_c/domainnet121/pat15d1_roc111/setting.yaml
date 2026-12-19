@@ -1,0 +1,8 @@
+_base_ : ['../base.yaml']
+# Stage C setting: DomainNet-121 / ViT-base, split 15/D1, RoC 1:1:1
+heterogeneous_group: [1/3, 1/3, 1/3]
+iid: 0
+noniid_type: pathological
+pat_num_cls: 15
+partition_mode: dir
+num_domain_per_client: 1

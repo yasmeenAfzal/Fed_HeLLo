@@ -1,0 +1,4 @@
+_base_ : ['./setting.yaml']
+# The UNMODIFIED original Fed-HeLLo engine (ffm_fedavg + depthffm_fim); off CIFAR-100 main.py rebinds DatasetSplit and load_partition only (utils/original_adapter.py)
+method: ffm_fedavg
+model_heterogeneity: depthffm_fim

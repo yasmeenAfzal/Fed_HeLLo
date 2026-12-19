@@ -1,0 +1,4 @@
+_base_ : ['../base.yaml']
+# Stage C setting: Dolly-15k / OPT-1.3B, split IID, RoC 6:3:1
+heterogeneous_group: [6/10, 3/10, 1/10]
+iid: 1

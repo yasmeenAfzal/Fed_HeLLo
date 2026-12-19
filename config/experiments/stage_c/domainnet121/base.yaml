@@ -1,0 +1,43 @@
+_base_ : ['../../base_ffm.yaml']
+# Stage C base, DomainNet-121 / ViT-base (paper section V-A): 100 clients, 10 per round, 500 rounds, batch 32, LoRA r 16
+# alpha 16 on query/value, budgets 6/9/12, bone prior, T_RGD = T_FIM = 50, FIM proxy 1000.
+num_users: 100
+num_selected_users: 10
+round: 500
+batch_size: 32
+test_batch_size: 128
+local_lr: 0.01   # as the authors' ViT configs (CIFAR-100); not stated for DomainNet-121
+model: google/vit-base-patch16-224-in21k
+data_type: image
+dataset: domainnet121
+lora_layer: 12
+heterogeneous_group0_lora: 6
+heterogeneous_group1_lora: 9
+heterogeneous_group2_lora: 12
+layer_prob: [1/9, 1/9, 1/9, 2/27, 2/27, 1/27, 1/27, 1/27, 2/27, 1/9, 1/9, 1/9]
+fim_every_iter: 50
+fim_prior_epoch: 50
+tau: 1
+optimizer: adamw
+local_momentum: 0.5
+decay_weight: 0.99
+global_momentum: 0.9
+lr_scheduler_type: linear
+lr_step_size: 1
+optimizer_weight_decay: 0.0
+attack: None
+defend: None
+peft: lora
+model_heterogeneity: depthffm_fim
+noniid_type: pathological
+partition_mode: dir
+# CP-10 shared flags, identical for every arm (as config/experiments/fedprism_cp10)
+method: fedprism
+fix_freeze_match: true
+fix_lr_decay: false
+prism_schedule: private
+# Stage C / D runs are confirmation-style: no validation hold-out, test every round, evaluation isolated from training
+prism_val_holdout: 0
+prism_eval_schedule: every
+prism_eval_isolate_rng: true
+prism_eval_stats: true

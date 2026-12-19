@@ -20,6 +20,10 @@ import sys
 from pathlib import Path
 
 _RUN_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d/prism[^/]*$')
+# CP-10d 0030: Stage C / D runs of config/experiments/stage_c/<dataset>/<setting>/sc_<arm>.yaml; their setting key is
+# '<dataset>/<setting>' (e.g. 'ledgar/pat10_roc631')
+_RUN_RE_SC = re.compile(r'stage_c/([^/]+/[^/]+)/sc_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?/prism[^/]*$')
+_ORIG_RE_SC = re.compile(r'stage_c/([^/]+/[^/]+)/sc_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?$')
 
 
 FEDPRISM = 'fedprism_s2'   # CP-10d (0010): FedPRISM is frozen as S2; the analysis shows it under this name
@@ -109,6 +113,9 @@ def discover(paths):
 
 _ORIG_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?$')
 _ORIG_LINE = re.compile(r't\s+(\d+): train_loss = [^,]+, norm = [^,]+, test_acc = ([0-9.]+)')
+# LEDGAR through the original engine prints macro- and micro-F1; macro-F1 is the dataset's metric (CP-10d 0030)
+_ORIG_LINE_F1 = re.compile(r't\s+(\d+): train_loss = [^,]+, norm = [^,]+, test_macro_f1 = ([0-9.]+), '
+                           r'test_micro_f1 = ([0-9.]+)')
 
 
 def describe_original(run_dir):
@@ -117,20 +124,24 @@ def describe_original(run_dir):
     engine prints), the same record shape as describe()."""
     run_dir = Path(run_dir).resolve()
     m = _ORIG_RE.search(str(run_dir))
+    sc = False
+    if not m:
+        m = _ORIG_RE_SC.search(str(run_dir))
+        sc = m is not None
     if not m:
         return None
     try:
         man = json.loads((run_dir / 'run_meta.json').read_text())
     except (OSError, json.JSONDecodeError):
         return None
-    setting = (m.group(1) or 'main_noholdout').split('/')[-1]
+    setting = m.group(1) if sc else (m.group(1) or 'main_noholdout').split('/')[-1]
     if setting.startswith('_'):
         return None
     acc = {}
     p = run_dir / 'exp_log.txt'
     if p.exists():
         for line in p.read_text(errors='replace').splitlines():
-            mm = _ORIG_LINE.search(line)
+            mm = _ORIG_LINE.search(line) or _ORIG_LINE_F1.search(line)
             if mm:
                 acc[int(mm.group(1))] = float(mm.group(2))
     ev = [{'round': t, 'test_acc': acc[t]} for t in sorted(acc)]
@@ -158,9 +169,13 @@ def describe(run_dir):
     conf = man.get('config', {}) or {}
     notes = []
     m = _RUN_RE.search(str(run_dir))
+    sc = False
+    if not m:
+        m = _RUN_RE_SC.search(str(run_dir))
+        sc = m is not None
     if not m:
         return None
-    setting = (m.group(1) or 'main_noholdout').split('/')[-1]
+    setting = m.group(1) if sc else (m.group(1) or 'main_noholdout').split('/')[-1]
     if setting.startswith('_'):
         return None
     arm = canonical_arm(m.group(2), man)

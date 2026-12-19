@@ -263,7 +263,10 @@ class LocalUpdateExactFreeze(LocalUpdate):
 
 def ffm_prism(args):
     cfg = _cfg(args)
-    if 'vit' not in args.model:
+    from utils import stage_c
+    ext = stage_c.is_ext(args)   # CP-10d 0030: LEDGAR / DomainNet-121 / instruction data; CIFAR-100 path unchanged
+    stage_c.check(args, cfg)
+    if 'vit' not in args.model and not ext:
         raise NotImplementedError('the fast-track FedPRISM engine supports the ViT path only')
     if not isinstance(getattr(args, 'heterogeneous_group0_lora'), int):
         raise NotImplementedError('the FedPRISM engine needs integer layer budgets (heterogeneous_group*_lora)')
@@ -274,12 +277,16 @@ def ffm_prism(args):
     holdout_set, holdout_idx = None, None
     if n_hold > 0:
         parts, holdout_set, holdout_idx = _load_partition_with_holdout(args, n_hold)
+    elif ext:
+        parts = stage_c.load(args)
     else:
         parts = load_partition(args)
     args, dataset_train, dataset_test, dataset_val, dataset_public, dict_users, dataset_fim = parts
     tl['data_ready'] = time.time()
     args.logger.info('num. of users:{}'.format(len(dict_users)), main_process_only=True)
-    if cfg['prism_lora_r'] is None:
+    if ext:
+        args, net_glob, global_model, args.dim = stage_c.model(args, cfg)
+    elif cfg['prism_lora_r'] is None:
         args, net_glob, global_model, args.dim = model_setup(args)
     else:   # CP-10d 0028 (B1b): LoRA rank option; RNG left as model_setup leaves it (utils/lora_rank.py)
         from utils.lora_rank import model_setup_rank
@@ -289,10 +296,13 @@ def ffm_prism(args):
     args.logger.info('model dim: ' + str(args.dim), main_process_only=True)
     tl['model_ready'] = time.time()
     data_loader_list = []
-    for i in range(args.num_users):
-        dataset = DatasetSplit(dataset_train, dict_users[i], args)
-        data_loader_list.append(DataLoader(dataset, shuffle=True, collate_fn=vit_collate_fn, batch_size=args.batch_size))
-    dataset_fim = DataLoader(dataset_fim, collate_fn=test_collate_fn, batch_size=args.batch_size)
+    if ext:
+        data_loader_list, dataset_fim = stage_c.loaders(args, dataset_train, dict_users, dataset_fim)
+    else:
+        for i in range(args.num_users):
+            dataset = DatasetSplit(dataset_train, dict_users[i], args)
+            data_loader_list.append(DataLoader(dataset, shuffle=True, collate_fn=vit_collate_fn, batch_size=args.batch_size))
+        dataset_fim = DataLoader(dataset_fim, collate_fn=test_collate_fn, batch_size=args.batch_size)
 
     group_num = len(args.heterogeneous_group)
     group_cnt = []
@@ -373,7 +383,8 @@ def ffm_prism(args):
                     cpu_state = torch.get_rng_state()
                     cuda_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
                 gpu_lock.acquire()
-                calc = FIMCalculator(args, copy.deepcopy(net_glob), dataset_fim)
+                calc = (stage_c.fim(args, copy.deepcopy(net_glob), dataset_fim) if ext
+                        else FIMCalculator(args, copy.deepcopy(net_glob), dataset_fim))
                 fim = calc.compute_fim(empirical=True, verbose=True, every_n=None)
                 log.append('timeline.jsonl', {'event': 'fim_done', 'round': t, 't': time.time()})
                 gpu_lock.release()
@@ -535,7 +546,11 @@ def ffm_prism(args):
         do_test = (cfg['prism_eval_schedule'] == 'every' or (t + 1) % int(cfg['prism_eval_test_every']) == 0
                    or t >= args.round - int(cfg['prism_eval_test_last']))
         test_acc = None
-        if do_test and cfg['prism_eval_stats']:
+        test_extra = None
+        if do_test and ext:   # primary metric of the dataset (accuracy / macro-F1 / ROUGE-L), logged as test_acc
+            test_acc, test_extra = stage_c.evaluate(copy.deepcopy(net_glob), dataset_test, args, t,
+                                                    stats=bool(cfg['prism_eval_stats']))
+        elif do_test and cfg['prism_eval_stats']:
             test_acc, test_stats = prism_eval(copy.deepcopy(net_glob), dataset_test, args, t)
         elif do_test:
             test_acc, _ = test_vit(copy.deepcopy(net_glob), dataset_test, args, t)
@@ -622,10 +637,15 @@ def ffm_prism(args):
         if drift_row is not None:
             log.append('drift.jsonl', drift_row)
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})
-        log.append('eval.jsonl', {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
-                                  'best_test_acc': float(best_test_acc),
-                                  'val_acc': None if val_acc is None else float(val_acc),
-                                  'test_stats': test_stats, 'val_stats': val_stats})
+        erow = {'round': t, 'test_acc': None if test_acc is None else float(test_acc),
+                'best_test_acc': float(best_test_acc),
+                'val_acc': None if val_acc is None else float(val_acc),
+                'test_stats': test_stats, 'val_stats': val_stats}
+        if ext:   # CP-10d 0030: name of the primary metric in test_acc, and the secondary metrics
+            from utils.eval_ext import METRIC_NAME
+            from utils.datasets_ext import task_kind
+            erow.update({'metric': METRIC_NAME[task_kind(args)], 'dataset': args.dataset, 'test_extra': test_extra})
+        log.append('eval.jsonl', erow)
         if args.accelerator.is_local_main_process:
             print(f"[PRISM] r={t} loss={train_loss:.4f} test={'-' if test_acc is None else f'{test_acc:.4f}'} "
                   f"val={'-' if val_acc is None else f'{val_acc:.4f}'} "

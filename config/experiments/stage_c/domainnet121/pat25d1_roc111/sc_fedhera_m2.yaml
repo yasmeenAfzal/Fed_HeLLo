@@ -1,0 +1,6 @@
+_base_ : ['./setting.yaml']
+# FedHera port, M2 (their native tiers (4,32) / (8,48) / (16,64), safety 1.1)
+method: fedhera
+fedhera_tiers: native
+fedhera_agg: fedhera
+weighting: uniform

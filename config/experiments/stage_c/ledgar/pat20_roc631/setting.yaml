@@ -1,0 +1,7 @@
+_base_ : ['../base.yaml']
+# Stage C setting: LEDGAR / BERT-base, split 20/1.0, RoC 6:3:1
+heterogeneous_group: [6/10, 3/10, 1/10]
+iid: 0
+noniid_type: pathological
+pat_num_cls: 20
+partition_mode: dir

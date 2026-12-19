@@ -1,0 +1,6 @@
+_base_ : ['./setting.yaml']
+# FedHera port, M1 (matched upload), docs/FEDHERA_PORT.md
+method: fedhera
+fedhera_tiers: matched
+fedhera_agg: fedhera
+weighting: uniform

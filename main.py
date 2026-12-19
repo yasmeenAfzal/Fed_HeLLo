@@ -105,6 +105,9 @@ if __name__ == '__main__':
         torch.backends.cudnn.benchmark = False
         
         if args.method == "ffm_fedavg":
+            if getattr(args, 'dataset', 'cifar100') != 'cifar100':   # CP-10d 0030, docs/STAGE_C.md
+                from utils.original_adapter import adapt_original_engine
+                adapt_original_engine(args)
             if args.model_heterogeneity == 'depthfl':
                 best_result, metric_keys = ffm_fedavg_depthfl(args)
             elif args.model_heterogeneity == 'depthffm':

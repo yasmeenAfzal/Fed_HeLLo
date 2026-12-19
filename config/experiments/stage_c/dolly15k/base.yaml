@@ -1,0 +1,44 @@
+_base_ : ['../../base_ffm.yaml']
+# Stage C base, Dolly-15k / OPT-1.3B (paper section V-A): 50 clients, 10 per round, 25 rounds, batch 1, LoRA r 8 alpha 16
+# dropout 0.1 on q_proj/v_proj (utils/model_ext.py), budgets l/2, 3l/4, l = 12/18/24, T_RGD = 1, T_FIM = 2, FIM proxy 50.
+num_users: 50
+num_selected_users: 10
+round: 25
+batch_size: 1
+test_batch_size: 1
+local_lr: 0.0003   # A PRIORI: Alpaca-LoRA's default (the authors' prompt template); not in the paper
+model: facebook/opt-1.3b
+data_type: text
+dataset: dolly15k
+lora_layer: 24   # checked against the model's layer count at setup (utils/model_ext.py)
+heterogeneous_group0_lora: 12
+heterogeneous_group1_lora: 18
+heterogeneous_group2_lora: 24
+layer_prob: [1/18, 1/18, 1/18, 1/18, 1/18, 1/18, 1/27, 1/27, 1/27, 1/27, 1/54, 1/54, 1/54, 1/54, 1/54, 1/54, 1/27, 1/27, 1/18, 1/18, 1/18, 1/18, 1/18, 1/18]
+fim_every_iter: 2
+fim_prior_epoch: 1
+stage_c_gen_batch: 32   # generation batch for ROUGE-L (greedy, 128 new tokens, left padding; utils/eval_ext.py)
+tau: 1
+optimizer: adamw
+local_momentum: 0.5
+decay_weight: 0.99
+global_momentum: 0.9
+lr_scheduler_type: linear
+lr_step_size: 1
+optimizer_weight_decay: 0.0
+attack: None
+defend: None
+peft: lora
+model_heterogeneity: depthffm_fim
+noniid_type: pathological
+partition_mode: dir
+# CP-10 shared flags, identical for every arm (as config/experiments/fedprism_cp10)
+method: fedprism
+fix_freeze_match: true
+fix_lr_decay: false
+prism_schedule: private
+# Stage C / D runs are confirmation-style: no validation hold-out, test every round, evaluation isolated from training
+prism_val_holdout: 0
+prism_eval_schedule: every
+prism_eval_isolate_rng: true
+prism_eval_stats: false
