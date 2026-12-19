@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# Straggler learning through the UNMODIFIED original depthfl engine (paper config 6_6_6 pattern)
+method: ffm_fedavg
+model_heterogeneity: depthfl
+heterogeneous_group0_lora: [0, 2, 4, 6, 8, 10]
+heterogeneous_group1_lora: [0, 2, 4, 6, 8, 10]
+heterogeneous_group2_lora: [0, 2, 4, 6, 8, 10]

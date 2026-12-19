@@ -49,8 +49,9 @@ list.
 
 `fedprism` (frozen S2), `fedprism_r32`, `fedprism_r64`, `fedhera_prismagg_m2` (the B4 candidates that exist as
 configs), `fedhello_fixed`, `fedhello_fedavgm_m05`, `fedhera_m1`, `fedhera_m2`, and `fedhello_original` for CIFAR-100,
-LEDGAR and DomainNet-121. Straggler, exclusive, FedRA, HETLoRA, FlexLoRA, FLoRA and Fed-PLoRA come in the next
-patches. The LLM rank arms keep alpha / r = 2 (alpha 64 at r 32, 128 at r 64), as alpha 16 / r 8; ViT / BERT keep
+LEDGAR and DomainNet-121. Baselines (0032, docs/BASELINES.md): `straggler`, `exclusive`, `fedra`, `hetlora`, `flexlora`,
+`flora`, `flexlora_samples`, `flora_samples`, and `straggler_original` / `exclusive_original` (unmodified depthfl
+engine) for CIFAR-100, LEDGAR and DomainNet-121. Fed-PLoRA comes in 0033. The LLM rank arms keep alpha / r = 2 (alpha 64 at r 32, 128 at r 64), as alpha 16 / r 8; ViT / BERT keep
 alpha = r.
 
 ## Metrics

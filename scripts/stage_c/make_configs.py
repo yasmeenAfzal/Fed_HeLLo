@@ -153,6 +153,42 @@ def arms(ds):
                                f"default rank {base_r})\n"
                                "prism_alloc: prism\nprism_agg: adaptive\nprism_kalman: true\nprism_stage2: s2\n"
                                f"weighting: uniform\nprism_lora_r: {r}\nprism_lora_alpha: {alpha}\n")
+    # ---- baselines (CP-10d 0032, docs/BASELINES.md)
+    l = 24 if llm else 12
+    half, every = list(range(0, l, 2)), list(range(l))
+    ranks = '[1, 1, 8]' if llm else '[1, 4, 16]'
+    a['fedra'] = ("# FedRA (as the Fed-HeLLo paper describes it): a new random allocation map every round (uniform layer "
+                  "scores), tier budgets as\n# the setting, each layer averaged over the clients that trained it (Eq. 3)\n"
+                  "prism_alloc: uniform\nprism_agg: eq3\nprism_kalman: false\nweighting: uniform\n")
+    a['straggler'] = (f"# Straggler learning: every client trains the same l/2 = {l // 2} layers (the paper config's "
+                      "every-other-layer set), every round\n"
+                      "prism_alloc: static\nprism_agg: eq3\nprism_kalman: false\nweighting: uniform\n"
+                      + ''.join(f'heterogeneous_group{g}_lora: {l // 2}\n' for g in range(3))
+                      + f"prism_static_layers: [{_list(map(str, half))}, {_list(map(str, half))}, {_list(map(str, half))}]\n")
+    a['exclusive'] = ("# Exclusive learning: only the clients that can train every layer (top tier) take part; the others "
+                      "train nothing\nprism_alloc: static\nprism_agg: eq3\nprism_kalman: false\nweighting: uniform\n"
+                      f"heterogeneous_group0_lora: 0\nheterogeneous_group1_lora: 0\nheterogeneous_group2_lora: {l}\n"
+                      f"prism_static_layers: [[], [], {_list(map(str, every))}]\n")
+    for mode, name in (('hetlora', 'HETLoRA'), ('flexlora', 'FlexLoRA'), ('flora', 'FLoRA')):
+        a[mode] = (f"# {name}: per-tier LoRA ranks {ranks} (paper), every layer, the authors' aggregator "
+                   "(algorithms/engine/ffm_rankhet.py)\n"
+                   f"method: rankhet\nrankhet_mode: {mode}\nrankhet_ranks: {ranks}\nrankhet_weighting: authors\n"
+                   "weighting: uniform\n")
+    for mode, name in (('flexlora', 'FlexLoRA'), ('flora', 'FLoRA')):
+        a[f'{mode}_samples'] = (f"# {name} with its own paper's sample-size weighting (secondary; ffm_rankhet.py)\n"
+                                f"method: rankhet\nrankhet_mode: {mode}\nrankhet_ranks: {ranks}\n"
+                                "rankhet_weighting: samples\nweighting: uniform\n")
+    if ds in ORIGINAL_OK:
+        lst = lambda v: '[' + ', '.join(map(str, v)) + ']'
+        a['straggler_original'] = ("# Straggler learning through the UNMODIFIED original depthfl engine (paper config 6_6_6 "
+                                   "pattern)" + ("" if ds == 'cifar100' else "; main.py rebinds DatasetSplit"
+                                                 + (" and load_partition" if ds == 'domainnet121' else "")) +
+                                   "\nmethod: ffm_fedavg\nmodel_heterogeneity: depthfl\n"
+                                   + ''.join(f'heterogeneous_group{g}_lora: {lst(half)}\n' for g in range(3)))
+        a['exclusive_original'] = ("# Exclusive learning through the UNMODIFIED original depthfl engine (paper config 0_0_12)"
+                                   "\nmethod: ffm_fedavg\nmodel_heterogeneity: depthfl\n"
+                                   "heterogeneous_group0_lora: []\nheterogeneous_group1_lora: []\n"
+                                   f"heterogeneous_group2_lora: {lst(every)}\n")
     if ds in ORIGINAL_OK:
         a['fedhello_original'] = ("# The UNMODIFIED original Fed-HeLLo engine (ffm_fedavg + depthffm_fim)"
                                   + ("" if ds == 'cifar100' else "; off CIFAR-100 main.py rebinds DatasetSplit"

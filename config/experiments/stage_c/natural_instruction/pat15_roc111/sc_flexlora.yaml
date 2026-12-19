@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# FlexLoRA: per-tier LoRA ranks [1, 1, 8] (paper), every layer, the authors' aggregator (algorithms/engine/ffm_rankhet.py)
+method: rankhet
+rankhet_mode: flexlora
+rankhet_ranks: [1, 1, 8]
+rankhet_weighting: authors
+weighting: uniform

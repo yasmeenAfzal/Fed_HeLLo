@@ -1,0 +1,10 @@
+_base_ : ['./setting.yaml']
+# Straggler learning: every client trains the same l/2 = 6 layers (the paper config's every-other-layer set), every round
+prism_alloc: static
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform
+heterogeneous_group0_lora: 6
+heterogeneous_group1_lora: 6
+heterogeneous_group2_lora: 6
+prism_static_layers: [[0, 2, 4, 6, 8, 10], [0, 2, 4, 6, 8, 10], [0, 2, 4, 6, 8, 10]]

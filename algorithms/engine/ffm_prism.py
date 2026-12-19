@@ -10,7 +10,8 @@ operations, in the same order and with the same global-RNG draws, as ffm_fedavg_
 equivalence test, tests/test_equivalence.py, checks this against the CP-1 golden).
 
 Config keys (YAML; defaults in PRISM_DEFAULTS):
-  prism_alloc      prism | fedhello | uniform
+  prism_alloc      prism | fedhello | uniform | static (CP-10d 0032: fixed layers per tier, prism_static_layers,
+                   for straggler / exclusive learning off the original engine)
   prism_agg        eq3 | hajek | ht | adaptive
   prism_kalman     bool
   weighting        uniform | samples
@@ -87,7 +88,7 @@ PRISM_DEFAULTS = dict(
     prism_val_holdout=0, server_step=1.0, prism_eval_stats=False, prism_eval_schedule='every',
     prism_eval_test_every=5, prism_eval_test_last=10, prism_eval_isolate_rng=False, prism_save_lora=0,
     prism_stage2=None, prism_ess_guard=False, prism_d_mode='none', prism_d_beta=0.0, prism_drift=False, prism_drift_rank=64, prism_drift_save_rounds=None, aggregate_head=False,
-    prism_lora_r=None, prism_lora_alpha=None,
+    prism_lora_r=None, prism_lora_alpha=None, prism_static_layers=None,
 )
 _NOT_YET = ('fix_classifier_agg', 'fix_fim_samples', 'fix_kmeans_order', 'prism_prior', 'prism_client_scores')
 
@@ -159,8 +160,10 @@ def _cfg(args):
     for k in _NOT_YET:
         if getattr(args, k, False):
             raise NotImplementedError(f'{k} is not implemented in the fast-track engine')
-    if c['prism_alloc'] not in ('prism', 'fedhello', 'uniform'):
+    if c['prism_alloc'] not in ('prism', 'fedhello', 'uniform', 'static'):
         raise ValueError(c['prism_alloc'])
+    if (c['prism_alloc'] == 'static') != (c['prism_static_layers'] is not None):
+        raise ValueError('prism_alloc static needs prism_static_layers (one layer list per tier), and only it does')
     if c['prism_eval_schedule'] not in ('every', 'sparse'):
         raise ValueError(c['prism_eval_schedule'])
     if c['prism_schedule'] not in ('global', 'private'):
@@ -316,6 +319,10 @@ def ffm_prism(args):
         args.user_groupid_list += [gid] * c
     l = args.lora_layer
     budgets = [getattr(args, 'heterogeneous_group' + str(g) + '_lora') for g in args.user_groupid_list]
+    if cfg['prism_alloc'] == 'static':
+        if len(cfg['prism_static_layers']) != group_num or any(
+                len(cfg['prism_static_layers'][g]) != getattr(args, f'heterogeneous_group{g}_lora') for g in range(group_num)):
+            raise ValueError('prism_static_layers must list heterogeneous_group<g>_lora layers for every tier g')
     n_true = [len(dict_users[i]) for i in range(args.num_users)]
 
     state = PrismServerState(global_model, mode=cfg['prism_agg'], kalman=bool(cfg['prism_kalman']),
@@ -444,7 +451,12 @@ def ffm_prism(args):
 
         # -------------------------------------------------------------- allocation, part 2 (PRISM / uniform)
         t1 = time.time()
-        if cfg['prism_alloc'] != 'fedhello':
+        if cfg['prism_alloc'] == 'static':   # straggler / exclusive: the same layers for a tier in every round
+            args.block_ids_list = [sorted(int(x) for x in cfg['prism_static_layers'][g]) for g in args.user_groupid_list]
+            for i in selected_idxs:
+                pi_all[i] = 0.0
+                pi_all[i][args.block_ids_list[i]] = 1.0
+        elif cfg['prism_alloc'] != 'fedhello':
             if not hasattr(args, 'block_ids_list') or len(getattr(args, 'block_ids_list', [])) != args.num_users:
                 args.block_ids_list = [list(range(l)) for _ in range(args.num_users)]
             gen = make_generator(pseed, t, 'allocation')

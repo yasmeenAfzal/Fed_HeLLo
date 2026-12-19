@@ -1,0 +1,7 @@
+_base_ : ['./setting.yaml']
+# FedRA (as the Fed-HeLLo paper describes it): a new random allocation map every round (uniform layer scores), tier budgets as
+# the setting, each layer averaged over the clients that trained it (Eq. 3)
+prism_alloc: uniform
+prism_agg: eq3
+prism_kalman: false
+weighting: uniform

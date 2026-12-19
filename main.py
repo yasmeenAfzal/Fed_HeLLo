@@ -124,8 +124,12 @@ if __name__ == '__main__':
             from algorithms.engine.ffm_fedhera import ffm_fedhera
             args.prism_seed, args.prism_repeat = args.seed + r, r
             best_result, metric_keys = ffm_fedhera(args)
+        elif args.method == "rankhet":  # HETLoRA / FlexLoRA / FLoRA (CP-10d 0032), registered additively
+            from algorithms.engine.ffm_rankhet import ffm_rankhet
+            args.prism_seed, args.prism_repeat = args.seed + r, r
+            best_result, metric_keys = ffm_rankhet(args)
         else:  # added CP-10d 0013: fail loudly instead of NameError on metric_keys (no valid config affected)
-            raise ValueError(f'unknown method {args.method!r}: expected ffm_fedavg, fedprism or fedhera')
+            raise ValueError(f'unknown method {args.method!r}: expected ffm_fedavg, fedprism, fedhera or rankhet')
         score_box = [[] for _ in range(len(metric_keys))]
         for index, (key, value) in enumerate(metric_keys.items()):
             if value == 1:
