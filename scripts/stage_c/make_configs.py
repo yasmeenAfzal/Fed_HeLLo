@@ -174,6 +174,11 @@ def arms(ds):
                    "(algorithms/engine/ffm_rankhet.py)\n"
                    f"method: rankhet\nrankhet_mode: {mode}\nrankhet_ranks: {ranks}\nrankhet_weighting: authors\n"
                    "weighting: uniform\n")
+    a['fedplora'] = (f"# Fed-PLoRA (TNI-playground/Fed-PLoRA@778c69b, ported to peft 0.10.0): P = model LoRA rank parallel "
+                     f"rank-1 adapters,\n# tier g trains {ranks} of them (random, every layer), ParallelFedAgg "
+                     "(algorithms/engine/ffm_rankhet.py, docs/BASELINES.md)\n"
+                     f"method: rankhet\nrankhet_mode: fedplora\nrankhet_ranks: {ranks}\nrankhet_weighting: authors\n"
+                     "weighting: uniform\n")
     for mode, name in (('flexlora', 'FlexLoRA'), ('flora', 'FLoRA')):
         a[f'{mode}_samples'] = (f"# {name} with its own paper's sample-size weighting (secondary; ffm_rankhet.py)\n"
                                 f"method: rankhet\nrankhet_mode: {mode}\nrankhet_ranks: {ranks}\n"

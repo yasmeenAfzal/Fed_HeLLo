@@ -1,5 +1,5 @@
 """Rank-heterogeneous baselines HETLoRA, FlexLoRA and FLoRA (CP-10d 0032, docs/BASELINES.md). Registered as
-`method: rankhet`, `rankhet_mode: hetlora | flexlora | flora`.
+`method: rankhet`, `rankhet_mode: hetlora | flexlora | flora | fedplora`.
 
 The Fed-HeLLo paper compares against these three, but their engines are not in any public code of the authors: the
 public Fed-HeLLo (c9cdb5e) has none, and the authors' later Fed-pilot code (TNI-playground/FedFM @ 8e503fa) imports
@@ -28,6 +28,11 @@ trainable, scaling alpha / r), so a client's effective update is (alpha / r) B A
   flora    a tier-r client starts from a fresh default-init rank-r LoRA on base + dense, trains, uploads its factors;
            the server adds the stacked product to dense: authors = sum of B_i A_i (no weights, no alpha / r scaling,
            as average_lora_flora_dropping); samples = sum of p_i (alpha / r_i) B_i A_i (official FLoRA).
+  fedplora (Fed-PLoRA, TNI-playground/Fed-PLoRA @ 778c69b, docs/BASELINES.md): P = R parallel rank-1 adapters per
+           module (stock peft 0.10.0 adapters 'plora<i>', all active, own dropout each); a tier-r client trains r
+           randomly chosen components (the same in every layer), the rest stay frozen at the global value but are in
+           the forward; the server averages every component's A / B over the clients whose delta is non-zero
+           (average_lora_fedplora). Needs peft >= 0.10.0. Down: all R components; up: the r trained ones.
 Bytes (fp32): up = r (d_in + d_out) 4 per module; down: hetlora / flexlora r (d_in + d_out) 4, flora the stacked factors
 of the round's clients, sum_j r_j (d_in + d_out) 4 (sent to every client).
 """
@@ -56,12 +61,12 @@ RANKHET_DEFAULTS = dict(rankhet_mode=None, rankhet_ranks=None, rankhet_weighting
 
 def _rh_cfg(args):
     c = {k: getattr(args, k, v) for k, v in RANKHET_DEFAULTS.items()}
-    if c['rankhet_mode'] not in ('hetlora', 'flexlora', 'flora'):
-        raise ValueError("rankhet_mode must be hetlora, flexlora or flora")
+    if c['rankhet_mode'] not in ('hetlora', 'flexlora', 'flora', 'fedplora'):
+        raise ValueError("rankhet_mode must be hetlora, flexlora, flora or fedplora")
     if c['rankhet_weighting'] not in ('authors', 'samples'):
         raise ValueError("rankhet_weighting must be 'authors' or 'samples'")
-    if c['rankhet_mode'] == 'hetlora' and c['rankhet_weighting'] != 'authors':
-        raise ValueError('HETLoRA has only the authors\' aggregation rule (rankhet_weighting authors)')
+    if c['rankhet_mode'] in ('hetlora', 'fedplora') and c['rankhet_weighting'] != 'authors':
+        raise ValueError('HETLoRA and Fed-PLoRA have only the authors\' aggregation rule (rankhet_weighting authors)')
     if not c['rankhet_ranks'] or len(c['rankhet_ranks']) != len(args.heterogeneous_group):
         raise ValueError('rankhet_ranks needs one LoRA rank per tier')
     c['rankhet_ranks'] = [int(r) for r in c['rankhet_ranks']]
@@ -78,6 +83,66 @@ def hetlora_weights(deltas, keys):
         w.append(float(np.linalg.norm((dB @ dA).numpy(), 'fro')))
     w = np.asarray(w, dtype=np.float64)
     return w / w.sum() if w.sum() > 0 else np.full(len(w), 1.0 / len(w))
+
+
+def _peft_multi_adapter_ok():
+    import peft
+    from packaging import version
+    if version.parse(peft.__version__) < version.parse('0.10.0'):
+        raise RuntimeError(f'rankhet_mode fedplora needs peft >= 0.10.0 (several active LoRA adapters per layer); '
+                           f'installed peft {peft.__version__}')
+
+
+def plora_install(module, gA, gB, train_idx, scale, dropout):
+    """Fed-PLoRA's parallel one-rank adapter (plora_func/layer.py, Linear.forward) with stock peft 0.10.0: P rank-1
+    LoRA adapters 'plora<i>' on the module, all active, each with its OWN dropout module, so the forward is
+    sum_i B_i A_i dropout_i(x) * scale, exactly as theirs (a fresh dropout mask per component). Components outside
+    train_idx get requires_grad False (theirs: p.requires_grad = False). The module's 'default' adapter is
+    deactivated. Returns the adapter names."""
+    from utils.fedhera_port import update_layer_compat
+    P = gA.shape[0]
+    names = [f'plora{j}' for j in range(P)]
+    rng = torch.get_rng_state()     # update_layer's nn.Linear draws from the global CPU RNG; keep the other streams
+    for n in names:
+        update_layer_compat(module, n, 1, scale, dropout)
+    torch.set_rng_state(rng)
+    module.set_adapter(names)       # peft 0.10: several active adapters; 'default' leaves the forward
+    with torch.no_grad():
+        for j, n in enumerate(names):
+            wa, wb = module.lora_A[n].weight, module.lora_B[n].weight
+            wa.copy_(gA[j:j + 1].to(wa.device, wa.dtype))
+            wb.copy_(gB[:, j:j + 1].to(wb.device, wb.dtype))
+            module.scaling[n] = float(scale)
+    keep = set(int(j) for j in train_idx)
+    for j, n in enumerate(names):
+        module.lora_A[n].weight.requires_grad_(j in keep)
+        module.lora_B[n].weight.requires_grad_(j in keep)
+    return names
+
+
+def plora_read(module, P):
+    a = torch.cat([module.lora_A[f'plora{j}'].weight.detach().cpu().float() for j in range(P)], 0)
+    b = torch.cat([module.lora_B[f'plora{j}'].weight.detach().cpu().float() for j in range(P)], 1)
+    return a, b
+
+
+def average_lora_fedplora_dense(gA, gB, deltas):
+    """utils/global_aggregator.average_lora_fedplora (Fed-PLoRA 778c69b, ParallelFedAgg) on the stacked factors:
+    for every component's A and B separately, the mean of the client deltas whose SUM is not zero (their filter
+    `torch.sum(u) != 0`, verbatim), added to the global value. deltas: list of {key: (dA, dB)} (P rows / cols)."""
+    for k in gA:
+        P = gA[k].shape[0]
+        for j in range(P):
+            for which in ('A', 'B'):
+                us = [d[k][0][j] if which == 'A' else d[k][1][:, j] for d in deltas if k in d]
+                us = [u for u in us if torch.sum(u) != 0]
+                if us:
+                    m = torch.stack(us).mean(0)
+                    if which == 'A':
+                        gA[k][j] = gA[k][j] + m
+                    else:
+                        gB[k][:, j] = gB[k][:, j] + m
+    return gA, gB
 
 
 def ffm_rankhet(args):
@@ -122,6 +187,8 @@ def ffm_rankhet(args):
     pc = net_glob.peft_config['default']
     alpha, dropout, R = float(pc.lora_alpha), float(pc.lora_dropout), int(pc.r)
     ranks = rcfg['rankhet_ranks']
+    if mode == 'fedplora':
+        _peft_multi_adapter_ok()
     if max(ranks) > R:
         raise ValueError(f'tier ranks {ranks} exceed the model LoRA rank {R}')
 
@@ -133,10 +200,17 @@ def ffm_rankhet(args):
     gA = {k: mods[k].lora_A['default'].weight.detach().cpu().float().clone() for k in keys}
     gB = {k: mods[k].lora_B['default'].weight.detach().cpu().float().clone() for k in keys}
     dense = {k: torch.zeros(specs[k], dtype=torch.float32) for k in keys}
+    if mode == 'fedplora':
+        # P = R rank-1 components; theirs: each A_i kaiming_uniform(a=sqrt(5)) on (1, d_in), B_i = 0, which is the
+        # rank-R default init row by row; drawn from the private generator (purpose fedplora_init, round 0)
+        g0 = torch.Generator().manual_seed(int(make_generator(int(getattr(args, 'prism_seed', args.seed)), 0,
+                                                              'fedplora_init').integers(2 ** 31)))
+        for k in keys:
+            gA[k], gB[k] = fh.default_lora_init(specs[k][0], specs[k][1], R, g0)
     head_keys = [k for k in global_model if 'classifier' in k]
 
     def eff_dense():
-        if mode == 'hetlora':
+        if mode in ('hetlora', 'fedplora'):   # fedplora: sum_i (alpha / R) B_i A_i, per-component scale alpha / R
             return {k: (alpha / R) * (gB[k] @ gA[k]) for k in keys}
         return dense
 
@@ -175,6 +249,7 @@ def ffm_rankhet(args):
                  {'prism': cfg, 'rankhet': rcfg, 'engine': 'rankhet',
                   'aggregators_upstream': 'TNI-playground/FedFM@8e503faf703eba105222322f114c2470b6e8b784 '
                                           'Fed-pilot/algorithms/solver/global_aggregator.py',
+                  'fedplora_upstream': 'TNI-playground/Fed-PLoRA@778c69b' if mode == 'fedplora' else None,
                   'global_rank': R, 'n_i': n_true, 'tier': args.user_groupid_list,
                   'partition_sha256': partition_sha256(dict_users),
                   'val_holdout': None if holdout_idx is None else
@@ -208,9 +283,36 @@ def ffm_rankhet(args):
         uploads, losses, weights = [], [], []
         bytes_up = bytes_down = 0
         t2 = time.time()
+        pgen = make_generator(pseed, t, 'fedplora_init') if mode == 'fedplora' else None
         for i in selected:
             g = args.user_groupid_list[i]
             r = ranks[g]
+            if mode == 'fedplora':
+                # theirs: random.sample(range(P), P - n_g) frozen, the same set in every layer (multirandom False)
+                train_idx = sorted(int(x) for x in pgen.choice(R, r, replace=False))
+                model = copy.deepcopy(net_with(client_base))
+                cm = lora_modules(model, ext)
+                for k in keys:
+                    plora_install(cm[k], gA[k], gB[k], train_idx, alpha / R, dropout)
+                    bytes_down += (specs[k][0] + specs[k][1]) * R * 4
+                _, loss, _ = solver.lora_tuning(model=model, ldr_train=loaders[i], args=args,
+                                                client_index=len(uploads), client_real_id=i, round=t, hete_group_id=g)
+                up = {}
+                for k in keys:
+                    a, b = plora_read(cm[k], R)
+                    dA, dB = torch.zeros_like(gA[k]), torch.zeros_like(gB[k])
+                    # frozen components are not trained: their delta is exactly zero (not a dtype round trip), so
+                    # the aggregator's zero filter drops them as in theirs
+                    dA[train_idx] = a[train_idx] - gA[k][train_idx]
+                    dB[:, train_idx] = b[:, train_idx] - gB[k][:, train_idx]
+                    up[k] = (dA, dB)
+                    bytes_up += (specs[k][0] + specs[k][1]) * r * 4
+                uploads.append((i, r, up))
+                weights.append(n_true[i])
+                if loss:
+                    losses.append(float(loss))
+                del model
+                continue
             model = copy.deepcopy(net_with(client_base))
             cm = lora_modules(model, ext)
             pt = fh.PrefixTail()
@@ -252,7 +354,9 @@ def ffm_rankhet(args):
         before = {k: v.clone() for k, v in eff_dense().items()}
         n = np.asarray(weights, dtype=np.float64)
         p = n / n.sum()
-        if mode == 'hetlora':
+        if mode == 'fedplora':
+            average_lora_fedplora_dense(gA, gB, [u for _, _, u in uploads])
+        elif mode == 'hetlora':
             w = hetlora_weights([u for _, _, u in uploads], keys)
             for wi, (_, r, u) in zip(w, uploads):
                 for k in keys:

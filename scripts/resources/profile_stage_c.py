@@ -10,6 +10,8 @@ GPU as in the engines (plus FedHera's evaluation copy for the fedhera rows):
                       `--steps` batches of the dataset's batch size; text: the LONGEST training examples
   train_fedprism_r64  the same at LoRA rank 64 (alpha 64 ViT / BERT, 128 LLM)
   train_fedhera_m2    FedHera M2 top tier: PrefixTail on every q / v module at (r_main, r_tot) = (16, 64)
+  train_fedplora      Fed-PLoRA top tier: R parallel rank-1 adapters on every q / v module, all trained, a dropout
+                      mask each (needs peft >= 0.10.0; on older peft the row says skipped)
   fim                 (LLMs) the causal FIM pass on the longest proxy-sized examples (utils/fim_ext.py)
   generate            (LLMs) greedy generation of the stage_c_gen_batch LONGEST test prompts, exactly 128 new tokens
 Output: JSON rows (peak allocated / reserved, bytes resident before) and a table with the verdict for the GPU the job
@@ -145,7 +147,13 @@ def profile_dataset(ds, steps, tiny):
         a.tau = 1
         return a
 
-    for name, rank in (('train_fedprism', None), ('train_fedprism_r64', 64), ('train_fedhera_m2', None)):
+    import peft
+    from packaging import version
+    plora_ok = version.parse(peft.__version__) >= version.parse('0.10.0')
+    if not plora_ok:
+        rows.append(dict(dataset=ds, step='train_fedplora', skipped=f'peft {peft.__version__} < 0.10.0'))
+    for name, rank in (('train_fedprism', None), ('train_fedprism_r64', 64), ('train_fedhera_m2', None)) + \
+            ((('train_fedplora', None),) if plora_ok else ()):
         alpha = None if rank is None else (2 * rank if kind == 'causal_lm' else rank)
         _, net, _, _ = stage_c.model(args, {'prism_lora_r': rank, 'prism_lora_alpha': alpha})
         net.to(dev)
@@ -157,6 +165,17 @@ def profile_dataset(ds, steps, tiny):
             pc = net.peft_config['default']
             pt, nm = install_fedhera_all(model, 16, 64, float(pc.lora_alpha), float(pc.lora_dropout))
             info = {'fedhera_modules': nm, 'r_main': 16, 'r_tot': 64}
+        if name == 'train_fedplora':         # Fed-PLoRA top tier: all P = R rank-1 components trainable, own dropout
+            from algorithms.engine.ffm_rankhet import plora_install
+            from algorithms.engine.ffm_fedhera import lora_modules
+            from utils import fedhera_port as fh
+            pc = net.peft_config['default']
+            R, gen = int(pc.r), torch.Generator().manual_seed(0)
+            cm = lora_modules(model, True)
+            for k in sorted(cm):
+                a_, b_ = fh.default_lora_init(cm[k].out_features, cm[k].in_features, R, gen)
+                plora_install(cm[k], a_, b_, range(R), float(pc.lora_alpha) / R, float(pc.lora_dropout))
+            info = {'fedplora_modules': len(cm), 'components': R}
 
         def run():
             LocalUpdateExactFreeze(args=solver_args()).lora_tuning(model=model, ldr_train=client_loader(),
@@ -209,7 +228,7 @@ def table(rows, total=None):
            '|---|---|---|---|---|---|---|']
     for r in rows:
         pa, pr = r.get('peak_allocated'), r.get('peak_reserved')
-        verdict = 'n/a (CPU)' if pr is None or g is None else ('FITS' if pr / 2 ** 30 < 0.95 * g else 'DOES NOT FIT')
+        verdict = 'skipped: ' + r['skipped'] if r.get('skipped') else 'n/a (CPU)' if pr is None or g is None else ('FITS' if pr / 2 ** 30 < 0.95 * g else 'DOES NOT FIT')
         out.append(f"| {r['dataset']} | {r['step']} | {r.get('batch_size')} | {r.get('max_tokens') or ''} | "
                    f"{'' if pa is None else f'{pa / 2 ** 30:.2f}'} | {'' if pr is None else f'{pr / 2 ** 30:.2f}'} | "
                    f"{verdict} |")

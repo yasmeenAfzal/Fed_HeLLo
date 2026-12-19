@@ -1,0 +1,8 @@
+_base_ : ['./setting.yaml']
+# Fed-PLoRA (TNI-playground/Fed-PLoRA@778c69b, ported to peft 0.10.0): P = model LoRA rank parallel rank-1 adapters,
+# tier g trains [1, 1, 8] of them (random, every layer), ParallelFedAgg (algorithms/engine/ffm_rankhet.py, docs/BASELINES.md)
+method: rankhet
+rankhet_mode: fedplora
+rankhet_ranks: [1, 1, 8]
+rankhet_weighting: authors
+weighting: uniform

@@ -51,7 +51,7 @@ list.
 configs), `fedhello_fixed`, `fedhello_fedavgm_m05`, `fedhera_m1`, `fedhera_m2`, and `fedhello_original` for CIFAR-100,
 LEDGAR and DomainNet-121. Baselines (0032, docs/BASELINES.md): `straggler`, `exclusive`, `fedra`, `hetlora`, `flexlora`,
 `flora`, `flexlora_samples`, `flora_samples`, and `straggler_original` / `exclusive_original` (unmodified depthfl
-engine) for CIFAR-100, LEDGAR and DomainNet-121. Fed-PLoRA comes in 0033. The LLM rank arms keep alpha / r = 2 (alpha 64 at r 32, 128 at r 64), as alpha 16 / r 8; ViT / BERT keep
+engine) for CIFAR-100, LEDGAR and DomainNet-121; `fedplora` (0033). The LLM rank arms keep alpha / r = 2 (alpha 64 at r 32, 128 at r 64), as alpha 16 / r 8; ViT / BERT keep
 alpha = r.
 
 ## Metrics
@@ -102,7 +102,8 @@ model_setup), identically in every arm; DomainNet's partitioner draws from the g
 real data and models: per dataset, 3 local steps of a top-tier FedPRISM client (every tier back-propagates to layer 0
 in this code base, so this is the worst case), the same at LoRA rank 64, a FedHera M2 top-tier client (r_main 16,
 r_tot 64 on every q / v module, plus FedHera's evaluation copy resident), and for the LLMs the causal FIM pass and greedy
-generation of the 32 longest test prompts with exactly 128 new tokens. Text datasets use their longest training
+generation of the 32 longest test prompts with exactly 128 new tokens. Since 0033 also a Fed-PLoRA top-tier client
+(R parallel rank-1 adapters on every q / v module, all trained, one dropout mask each). Text datasets use their longest training
 examples. The global model stays resident on the GPU during client training, as in the engines. Verdict per row:
 FITS when peak reserved < 95% of the measured memory of the GPU the job ran on. No numbers exist yet; the fedhello env
 runs these models (peft 0.10.0 / transformers 4.31.0 support LLaMA and OPT, tested on tiny models in

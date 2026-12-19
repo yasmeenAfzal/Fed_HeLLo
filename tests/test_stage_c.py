@@ -278,3 +278,12 @@ def test_memcheck_profiler_tiny_cpu(env, tmp_path):
     r64 = [r for r in rows if r['step'] == 'train_fedprism_r64']
     assert all(r['lora_r'] == 64 for r in r64)
     assert all(r['fedhera_modules'] == 8 for r in rows if r['step'] == 'train_fedhera_m2' and r['dataset'] != 'domainnet121')
+    import peft
+    from packaging import version
+    for ds in ('ledgar', 'domainnet121', 'natural_instruction', 'dolly15k'):   # CP-10d 0033: Fed-PLoRA row
+        pl = [r for r in rows if r['dataset'] == ds and r['step'] == 'train_fedplora']
+        assert len(pl) == 1
+        if version.parse(peft.__version__) >= version.parse('0.10.0'):
+            assert pl[0]['components'] == pl[0]['lora_r'] and pl[0]['fedplora_modules'] > 0
+        else:
+            assert 'skipped' in pl[0]
