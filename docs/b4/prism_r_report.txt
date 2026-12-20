@@ -1,0 +1,35 @@
+# B1 / B1b report as pasted by Yasmeen on 2026-12-20 (output of scripts/analysis/prism_r_report.py log/ on Aoraki;
+# the parts she pasted, verbatim). The B4 record (docs/B4_RECORD.json) stores this file's sha256.
+
+arm                    main/s0 main/s1 main/s2 budget/s0 budget/s1 budget/s2   pooled  collapse
+fedprism_r16             0.5540   0.5555   0.5065   0.4078   0.4183   0.3804   0.4704  none
+fedprism_r32             0.6681   0.6060   0.6138   0.5414   0.3781   0.4896   0.5495  none
+fedprism_r64             0.7209   0.6700   0.6699   0.0106   0.3026   0.0116   0.3976  ['budget_3_6_12/seed 0/round 5', 'budget_3_6_12/seed 0/round 6', 'budget_3_6_12/seed 0/round 7']
+fedhera_m1               0.3344   0.3477   0.3746   0.2790   0.2495   0.2670   0.3087  none
+fedhera_m2               0.6411   0.6717   0.6906   0.6411   0.6717   0.6885   0.6675  none
+fedhera_prismagg_m2      0.6568   0.6864   0.6723   0.6568   0.6864   0.6966   0.6759  none
+
+== 3. accuracy vs bytes (validation; MB = 1e6 bytes, per round, mean over rounds and seeds)
+arm                    setting        pooled val    MB up  MB down MB total  up/M2  down/M2 total/M2
+fedprism_r16           main               0.5387    14.76    23.59    38.35      -        -        -
+fedprism_r32           main               0.6293    29.52    47.19    76.70      -        -        -
+fedprism_r64           main               0.6869    59.04    94.37   153.41      -        -        -
+fedhera_m1             main               0.3522    14.73    14.61    29.34      -        -        -
+fedhera_m2             main               0.6678    64.37    64.26   128.63   1.00     1.00     1.00
+fedhera_prismagg_m2    main               0.6719    64.37    64.26   128.63   1.00     1.00     1.00
+fedprism_r16           budget_3_6_12      0.4022     9.49    23.59    33.09      -        -        -
+fedprism_r32           budget_3_6_12      0.4697    18.98    47.19    66.17      -        -        -
+fedprism_r64           budget_3_6_12      0.1083    37.97    94.37   132.34      -        -        -
+fedhera_m1             budget_3_6_12      0.2652     9.48     9.40    18.88      -        -        -
+fedhera_m2             budget_3_6_12      0.6671    64.37    64.26   128.63   1.00     1.00     1.00
+fedhera_prismagg_m2    budget_3_6_12      0.6799    64.37    64.26   128.63   1.00     1.00     1.00
+
+== 2. pre-registered verdicts (docs/PRISM_R.md)
+  B1  fedhera_prismagg_m2 - fedhera_m2 pooled val gain +0.0084; collapse none -> SUCCESS
+  B1b fedprism_r32 - fedhera_m2 pooled val -0.1180; collapse none -> NOT MET
+  B1b fedprism_r64 - fedhera_m2 pooled val -0.2699; collapse YES -> NOT MET
+  B4 communication rule (recorded 2026-12-19): bytes UP per round <= FedHera M2's; down and total reported:
+    fedprism_r16: main: up 0.23x, down 0.37x, total 0.30x of M2 -> meets the rule; budget_3_6_12: up 0.15x, down 0.37x, total 0.26x of M2 -> meets the rule
+    fedprism_r32: main: up 0.46x, down 0.73x, total 0.60x of M2 -> meets the rule; budget_3_6_12: up 0.29x, down 0.73x, total 0.51x of M2 -> meets the rule
+    fedprism_r64: main: up 0.92x, down 1.47x, total 1.19x of M2 -> meets the rule; budget_3_6_12: up 0.59x, down 1.47x, total 1.03x of M2 -> meets the rule
+    fedhera_prismagg_m2: main: up 1.00x, down 1.00x, total 1.00x of M2 -> meets the rule; budget_3_6_12: up 1.00x, down 1.00x, total 1.00x of M2 -> meets the rule

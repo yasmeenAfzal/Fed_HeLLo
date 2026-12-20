@@ -77,7 +77,7 @@ def test_planner_devices_times_hours():
         assert abs(c['L40S'] - c['RTX6000']) <= 1, (ds, c)
     for j in jobs:
         assert len(j['runs']) <= (R.PACK_LLM if j['dataset'] in R.mc.LLM else 2)
-        floor = 16.0 if j['rounds'] >= 500 else 8.0
+        floor = 16.0 if (j['rounds'] >= 500 or j['dataset'] in R.mc.LLM) else 8.0
         assert j['expected_h'] == pytest.approx(j['rounds'] * 10.0 / 3600)
         assert j['limit_h'] == pytest.approx(max(floor, 2 * j['expected_h']))
     # a slow arm: 500 rounds x 100 s x 2 = 27.8 h -> 1-03:47:00
@@ -216,3 +216,59 @@ def test_family_rows_on_real_runs(env, tmp_path):
     lines = []
     res = stats.report(runs, 'fedprism', out=lines.append, only='PRIMARY')
     assert all(not complete for _, _, _, complete in res) and any('WITHHELD' in x for x in lines)
+
+
+# ------------------------------------------------------------------ CP-10d 0036: B4 recorded, the one submit script
+def test_b4_recorded_fedhera_prism():
+    rec, why = R.read_b4()
+    assert rec is not None, why
+    assert rec['winner'] == 'fedhera_prismagg_m2' and R.missing_configs(rec['winner']) == []
+    import hashlib
+    rep = os.path.join(REPO, rec['b4_report'])
+    assert hashlib.sha256(open(rep, 'rb').read()).hexdigest() == rec['b4_report_sha256']
+    txt = open(rep).read()   # the decision the rule gives on this report
+    assert 'B1  fedhera_prismagg_m2 - fedhera_m2 pooled val gain +0.0084; collapse none -> SUCCESS' in txt
+    assert 'B1b fedprism_r32 - fedhera_m2 pooled val -0.1180; collapse none -> NOT MET' in txt
+
+
+def test_submit_all_lines():
+    import make_submit as MS
+    p = subprocess.run([PY, os.path.join(REPO, 'scripts/stage_d/make_submit.py'), '--check'], capture_output=True,
+                       text=True)
+    assert p.returncode == 0, p.stdout
+    lines = open(MS.OUT).read().splitlines()
+    jobs = P.build('fedhera_prismagg_m2', {}, floor_unmeasured=True)
+    assert len(lines) == len(jobs) and all(x.startswith('bash scripts/') for x in lines)
+    tot = defaultdict(float)
+    order = []
+    for x, j in zip(lines, jobs):
+        f = x.split()
+        gpu, time, seed, cfgs = f[2], f[3], int(f[5]), f[6].split(':')
+        assert gpu in ('L40S', 'RTX6000') and seed in R.SEEDS_FULL and cfgs == j['configs']
+        need = 16 if (j['rounds'] >= 500 or j['dataset'] in R.mc.LLM) else 8
+        d, hm = time.split('-') if '-' in time else ('0', time)
+        assert int(d) * 24 + int(hm.split(':')[0]) + int(hm.split(':')[1]) / 60 >= need, x
+        tot[j['dataset']] += j['limit_h']
+        if not order or order[-1] != j['dataset']:
+            order.append(j['dataset'])
+    assert len(order) == len(set(order)) == 5                       # one block of lines per dataset
+    assert [tot[d] for d in order] == sorted(tot[d] for d in order)  # cheapest datasets first
+    c = Counter(x.split()[2] for x in lines)
+    assert abs(c['L40S'] - c['RTX6000']) / len(lines) < 0.1
+    smoke = open(MS.SMOKE_OUT).read().splitlines()
+    assert smoke == ['bash scripts/stage_c/submit_smoke_half.sh A L40S 16:00:00',
+                     'bash scripts/stage_c/submit_smoke_half.sh B RTX6000 16:00:00']
+
+
+def test_submit_job_refuses_without_b4(tmp_path):
+    for f in ('scripts/stage_d/submit_job.sh', 'scripts/stage_c/submit_smoke_half.sh'):
+        assert subprocess.run(['bash', '-n', os.path.join(REPO, f)]).returncode == 0
+    env = dict(os.environ, STAGE_D_B4_RECORD=str(tmp_path / 'missing.json'),
+               PATH=os.path.dirname(PY) + os.pathsep + os.environ.get('PATH', ''))
+    first = open(os.path.join(REPO, 'scripts/stage_d/submit_all.sh')).readline().split()
+    p = subprocess.run(first, cwd=REPO, env=env, capture_output=True, text=True)
+    assert p.returncode == 3 and 'B4 is not recorded' in p.stdout
+    p = subprocess.run(['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '16:00:00', '0', '10',
+                        'experiments/stage_c/ledgar/pat10_roc631/sc_nope.yaml', 'nope'], cwd=REPO,
+                       env=dict(env, STAGE_D_B4_RECORD=R.B4_RECORD), capture_output=True, text=True)
+    assert p.returncode == 2 and 'missing config' in p.stdout

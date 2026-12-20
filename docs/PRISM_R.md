@@ -97,6 +97,13 @@ each setting. Download is reported in full, next to it, and the report adds an a
 table; neither download nor total enters the rule. Under this rule r64 is admissible at M2's targets (upload = M2 in
 main, 0.64 x in budget_3_6_12); its download (1.6 x M2 per client in expectation) is reported, not penalised.
 
+## B4 recorded (2026-12-20, CP-10d 0036)
+
+FedPRISM = **FedHera + PRISM** (`fedhera_prismagg_m2`). Reason: B1 SUCCESS (+0.0084 pooled validation over FedHera M2, no
+collapse, upload 1.00x M2); B1b NOT MET for r32 (-0.1180) and r64 (-0.2699, collapse). The record is
+docs/B4_RECORD.json, and the report it rests on is docs/b4/prism_r_report.txt (sha256 in the record). Stage D:
+docs/STAGE_D.md.
+
 ## Commands
 
 ```

@@ -94,7 +94,7 @@ def hms(h):
     return (f'{d}-' if d else '') + f'{m // 60:02d}:{m % 60:02d}:00'
 
 
-def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3')):
+def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False):
     runs = R.jobs(winner, check=False, blocks=blocks)
     groups = defaultdict(list)
     for j in runs:
@@ -117,13 +117,25 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3')):
                 srcs.append(src)
             ok = all(s is not None for s in secs)
             wall_h = rnds * max(secs) / 3600.0 if ok else None
-            floor = R.MIN_HOURS_500 if rnds >= 500 else R.MIN_HOURS
-            limit_h = max(floor, R.TIME_FACTOR * wall_h) if ok else None
+            floor = R.min_hours(ds, rnds)
+            limit_h = max(floor, R.TIME_FACTOR * wall_h) if ok else (floor if floor_unmeasured else None)
             jobs.append(dict(dataset=ds, setting_key=key, seed=seed, gpu=model, rounds=rnds, runs=chunk,
                              arms=[j['arm'] for j in chunk], configs=[j['config'] for j in chunk],
                              blocks=sorted({j['block'] for j in chunk}), sources=srcs, s_round=secs,
-                             expected_h=wall_h, limit_h=limit_h, time=hms(limit_h) if ok else None))
-    return jobs
+                             expected_h=wall_h, limit_h=limit_h, time=hms(limit_h) if limit_h else None,
+                             floor_only=not ok))
+    return order_cheapest(jobs)
+
+
+def order_cheapest(jobs):
+    """Datasets in increasing reserved GPU-hours (the sum of the jobs' time limits), then by block, setting, seed."""
+    tot = defaultdict(float)
+    for j in jobs:
+        tot[j['dataset']] += j['limit_h'] or 0.0
+    rank = {d: i for i, d in enumerate(sorted(tot, key=lambda d: (tot[d], d)))}
+    bo = {'P': 0, 'S2': 1, 'S1': 2, 'S3': 3}
+    return sorted(jobs, key=lambda j: (rank[j['dataset']], min(bo[b] for b in j['blocks']), j['setting_key'], j['seed'],
+                                       j['arms']))
 
 
 def summary(jobs, out=print):
@@ -137,12 +149,12 @@ def summary(jobs, out=print):
                 a[4] += 1
             else:
                 a[2] += j['expected_h']
-                a[3] += j['limit_h']
+            a[3] += j['limit_h'] or 0.0
         return d
-    out('| dataset | jobs | runs | expected GPU-h (measured s/round x rounds) | reserved GPU-h (time limits) | unmeasured jobs |')
+    out('| dataset | jobs | runs | expected GPU-h (measured s/round x rounds) | reserved GPU-h (time limits) | unmeasured jobs (floor limit) |')
     out('|---|---|---|---|---|---|')
     d = agg(lambda j: j['dataset'])
-    for ds in sorted(d, key=lambda k: (d[k][4] > 0, d[k][2])):          # cheapest first, unmeasured last
+    for ds in sorted(d, key=lambda k: (d[k][3], k)):                    # cheapest first (reserved GPU-h)
         a = d[ds]
         out(f'| {ds} | {a[0]} | {a[1]} | {a[2]:.1f} | {a[3]:.1f} | {a[4]} |')
     t = [sum(x[i] for x in d.values()) for i in range(5)]
@@ -155,8 +167,8 @@ def summary(jobs, out=print):
     g = agg(lambda j: j['gpu'])
     out('\n' + '; '.join(f'{k}: {v[0]} jobs, {v[2]:.1f} expected / {v[3]:.1f} reserved GPU-h' for k, v in sorted(g.items())))
     if t[4]:
-        out(f'\n!! {t[4]} of {t[0]} jobs have NO measurement: their hours are NOT in the totals above (no estimates). '
-            'Run the smoke (scripts/stage_c/submit_smoke.sh) or pass --runs with runs of those arms.')
+        out(f'\n!! {t[4]} of {t[0]} jobs have NO measurement: no expected hours for them (no estimates); with '
+            '--floor-unmeasured their limit is the floor (8 h; 500-round / LLM 16 h) and is in the reserved column.')
     return t
 
 
@@ -165,7 +177,8 @@ def emit(jobs, path):
         f.write('job\tgpu\ttime\tseed\tsetting\tconfigs\tarms\tblocks\texpected_h\n')
         for i, j in enumerate(jobs):
             f.write(f"{i}\t{j['gpu']}\t{j['time']}\t{j['seed']}\t{j['setting_key']}\t{':'.join(j['configs'])}\t"
-                    f"{':'.join(j['arms'])}\t{'+'.join(j['blocks'])}\t{j['expected_h']:.2f}\n")
+                    f"{':'.join(j['arms'])}\t{'+'.join(j['blocks'])}\t"
+                    f"{'floor' if j['expected_h'] is None else format(j['expected_h'], '.2f')}\n")
 
 
 def main(argv=None):
@@ -174,6 +187,8 @@ def main(argv=None):
     ap.add_argument('--smoke', nargs='*', default=[])
     ap.add_argument('--runs', nargs='*', default=[])
     ap.add_argument('--allow-proxy', action='store_true')
+    ap.add_argument('--floor-unmeasured', action='store_true',
+                    help='unmeasured jobs get the floor limit (8 h; 500-round / LLM 16 h) instead of being refused')
     ap.add_argument('--blocks', default='P,S1,S2,S3')
     ap.add_argument('--emit')
     ap.add_argument('--jobs', action='store_true', help='print every job')
@@ -204,7 +219,7 @@ def main(argv=None):
         print(f'!! {winner} has no config for {len(miss)} runs (e.g. {miss[0]}); these jobs cannot run')
     meas = measurements(a.smoke, a.runs)
     print(f'measurements: {len(meas)} (setting, arm, device model) entries')
-    jobs = build(winner, meas, a.allow_proxy, blocks)
+    jobs = build(winner, meas, a.allow_proxy, blocks, a.floor_unmeasured)
     if a.jobs:
         print('\n| job | dataset | setting | seed | GPU | rounds | arms | s/round | source | expected h | limit |')
         print('|---|---|---|---|---|---|---|---|---|---|---|')
@@ -220,8 +235,8 @@ def main(argv=None):
     if flagged:
         print(f'note: {flagged} run times are not from the job\'s own (setting, arm, device model); see --jobs')
     if a.emit:
-        if t[4] or miss:
-            print('!! refusing to write the job list: every job needs a measurement and a config')
+        if (t[4] and not a.floor_unmeasured) or miss:
+            print('!! refusing to write the job list: every job needs a measurement (or --floor-unmeasured) and a config')
             return 4
         emit(jobs, a.emit)
         print(f'wrote {len(jobs)} jobs to {a.emit}')

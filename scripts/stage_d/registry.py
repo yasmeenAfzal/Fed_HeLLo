@@ -37,7 +37,11 @@ S3_ARMS = ['fedhello_original', 'fedhello_fixed']
 
 MARGIN, ALPHA = 0.010, 0.05            # same bar as CP-10 (docs/PRISM.md); metric scale 0-1 for every dataset
 TIME_FACTOR = 2.0                      # time limit = measured per-round time x rounds x 2
-MIN_HOURS, MIN_HOURS_500 = 8.0, 16.0   # minimum limits; 500-round jobs 16 h
+MIN_HOURS, MIN_HOURS_500 = 8.0, 16.0   # minimum limits; 500-round and LLM jobs 16 h (Yasmeen, 2026-12-20)
+
+
+def min_hours(ds, rounds_):
+    return MIN_HOURS_500 if (rounds_ >= 500 or ds in mc.LLM) else MIN_HOURS
 PACK_LLM = 1                           # NI / Dolly: one arm per job
 
 
