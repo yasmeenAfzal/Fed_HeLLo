@@ -199,7 +199,7 @@ def describe(run_dir):
 
 
 def load_runs(paths, verbose=True):
-    """{(setting, arm, seed): run}. Duplicates keep the later start time, loudly."""
+    """{(setting, arm, seed): run}. Duplicates keep the complete run, else the later start time, loudly."""
     runs = {}
     for d in discover(paths):
         r = describe(d)
@@ -208,8 +208,10 @@ def load_runs(paths, verbose=True):
         key = (r['setting'], r['arm'], r['seed'])
         if key in runs:
             old = runs[key]
-            keep = r if r['start'] >= old['start'] else old
-            print(f'WARNING: two runs for {key}: {old["path"]} and {r["path"]}; using the later one ({keep["path"]})',
+            # CP-10d 0037: a complete run always wins over an incomplete one (a cancelled re-run never shadows a
+            # finished run); among equals, the later start time
+            keep = (r if (r['complete'], r['start']) >= (old['complete'], old['start']) else old)
+            print(f'WARNING: two runs for {key}: {old["path"]} and {r["path"]}; using ({keep["path"]})',
                   file=sys.stderr)
             runs[key] = keep
         else:

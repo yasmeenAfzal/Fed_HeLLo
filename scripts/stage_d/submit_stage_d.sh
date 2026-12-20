@@ -14,7 +14,7 @@ ARGS=()
 for x in "$@"; do
   if [ "$x" = "--go" ]; then GO=1; else ARGS+=("$x"); fi
 done
-python scripts/stage_d/plan.py --check-b4 || { echo "!! Stage D refused: B4 is not recorded"; exit 3; }
+python scripts/stage_d/plan.py --check-b4 || { echo "!! Stage D refused: B4 is not final, or a frozen file changed"; exit 3; }
 python scripts/stage_c/make_configs.py --check >/dev/null || { echo "!! Stage C configs differ from the generator"; exit 2; }
 python scripts/stage_d/make_configs.py --check >/dev/null || { echo "!! Stage D configs differ from the generator"; exit 2; }
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then

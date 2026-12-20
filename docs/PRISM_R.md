@@ -97,12 +97,23 @@ each setting. Download is reported in full, next to it, and the report adds an a
 table; neither download nor total enters the rule. Under this rule r64 is admissible at M2's targets (upload = M2 in
 main, 0.64 x in budget_3_6_12); its download (1.6 x M2 per client in expectation) is reported, not penalised.
 
-## B4 recorded (2026-12-20, CP-10d 0036)
+## B4 recorded (2026-12-20, CP-10d 0036; provisional since 0037)
 
-FedPRISM = **FedHera + PRISM** (`fedhera_prismagg_m2`). Reason: B1 SUCCESS (+0.0084 pooled validation over FedHera M2, no
+Provisionally FedPRISM = **FedHera + PRISM** (`fedhera_prismagg_m2`). Reason: B1 SUCCESS (+0.0084 pooled validation over FedHera M2, no
 collapse, upload 1.00x M2); B1b NOT MET for r32 (-0.1180) and r64 (-0.2699, collapse). The record is
 docs/B4_RECORD.json, and the report it rests on is docs/b4/prism_r_report.txt (sha256 in the record). Stage D:
 docs/STAGE_D.md.
+
+## B4 full pool (pre-registered 2026-12-20, CP-10d 0037, before the runs exist)
+
+The decision above used main + budget_3_6_12 at dev seeds 0-2; the B4 rule's pool is main + budget_3_6_12 + k5 at dev
+seeds 0-4. The missing runs (fedhera_m2 and fedhera_prismagg_m2 in every group, fedprism r16 in k5 if missing) are
+listed by `python scripts/analysis/b4_pool_submit.py log/` (writes submit_b4_pool.sh: every line
+`bash scripts/sbatch/submit_cp10.sh ... TIME=07:00:00 PACK=1`, the device model of each group's existing runs).
+**Rule: the decision stands iff the full-pool gain of fedhera_prismagg_m2 over fedhera_m2 (validation, last-10 mean per
+run, mean over the 15 runs) is > 0 and fedhera_prismagg_m2 has no collapse; otherwise FedPRISM r16 (frozen S2) is the
+method.** Computed by `prism_r_report.py log/ --b4-full-pool --json b4_full_pool.json`; recorded once by
+`record_b4.py --finalize --full-pool b4_full_pool.json`. Stage D runs only after that.
 
 ## Commands
 

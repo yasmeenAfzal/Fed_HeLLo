@@ -2,6 +2,7 @@
 # Submit one (setting, seed) group of CP-10 arms to ONE exact GPU device model. You run this; it calls sbatch.
 #   GPU=L40|L40S|RTX6000 SETTING=<setting> SEED=<k> ARMS=a:b:c [TIME=HH:MM:SS] [PACK=1] \
 #     scripts/sbatch/submit_cp10.sh [--dry-run]
+#   or: bash scripts/sbatch/submit_cp10.sh GPU=... SETTING=... SEED=... ARMS=... [TIME=...] [PACK=1] [--dry-run]
 # GPU is the device MODEL, not the partition: aoraki_gpu_L40 holds both L40 and L40S nodes. Partition, QOS, memory,
 # the most arms per packed job and the node pin come from scripts/sbatch/aoraki_gpu_nodes.conf (check it with
 # scripts/sbatch/gpu_inventory.sh). Every job checks the device on the node and exits (code 5) on a mismatch.
@@ -12,6 +13,16 @@
 # Refuses when 0007c-or-later runs of the same (setting, seed) already exist under log/ on another device model.
 # Older (NOT PAIRED) runs are ignored by this check.
 set -euo pipefail
+# CP-10d 0037: settings may also come as arguments, so that a submit file's lines all read
+#   bash scripts/sbatch/submit_cp10.sh GPU=L40S SETTING=k5 SEED=3 ARMS=a:b TIME=07:00:00 PACK=1 [--dry-run]
+ARGS_REST=()
+for x in "$@"; do
+  case "$x" in
+    GPU=*|SETTING=*|SEED=*|ARMS=*|TIME=*|PACK=*|ARRAY=*|PER_ARM_GB=*) export "${x?}" ;;
+    *) ARGS_REST+=("$x") ;;
+  esac
+done
+set -- ${ARGS_REST[@]+"${ARGS_REST[@]}"}
 : "${GPU:?set GPU=L40, L40S or RTX6000}" "${SETTING:?}" "${SEED:?}" "${ARMS:?colon-separated arm names}"
 TIME="${TIME:-03:00:00}"
 PACK="${PACK:-0}"

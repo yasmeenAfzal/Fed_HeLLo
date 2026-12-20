@@ -7,5 +7,10 @@
  "b4_report_sha256": "49184852acc1fe9865326e984b93f0ddc0bf3648140226473eaa274326a37f03",
  "git_commit": "7486c9ce6250094a0f9169ed866b709f763e9f6d",
  "note": "Rule as Yasmeen stated it on 2026-12-20, validation only: (1) fedprism_r32 / r64 beat FedHera M2 on pooled val with no collapse? r32 0.5495 < 0.6675 (no collapse); r64 0.3976 < 0.6675 and collapsed -> no. (2) fedhera_prismagg_m2 > FedHera M2? 0.6759 > 0.6675 (+0.0084 > the 0.001 tie band), no collapse -> FedHera+PRISM is the method. Upload 1.00x M2 (meets the B4 communication rule). Per-tier memory: client side identical to FedHera M2 (only the server aggregation differs), so its per-tier memory equals M2's. Pooled over main + budget_3_6_12, dev seeds 0-2, as in this report (PRISM_R.md's B4 text also names k5 and seeds 0-4; this decision uses the report Yasmeen supplied).",
- "rule": "docs/PRISM_R.md \"B4 update\": pooled validation (main + budget_3_6_12 + k5, dev seeds 0-4), no collapse, upload bytes <= FedHera M2, per-tier memory <= budget, ties < 0.001 to the simpler method"
+ "rule": "docs/PRISM_R.md \"B4 update\": pooled validation (main + budget_3_6_12 + k5, dev seeds 0-4), no collapse, upload bytes <= FedHera M2, per-tier memory <= budget, ties < 0.001 to the simpler method",
+ "status": "provisional",
+ "full_pool_rule": "Pre-registered 2026-12-20 (Yasmeen), before the runs exist: pool = main + budget_3_6_12 + k5 x development seeds 0-4, arms fedhera_m2 and fedhera_prismagg_m2, validation accuracy (last-10 mean per run, mean over the 15 runs). The decision (fedhera_prismagg_m2) stands iff its full-pool gain over fedhera_m2 is > 0 and it has no collapse; otherwise FedPRISM r16 (frozen S2, arm fedprism) is the method. Incomplete runs never count; a missing run withholds the check.",
+ "stage_d_frozen_sha256": "a823ea9e25976bc2b296d29fd090644666672b8a70cba44fbadc64846f34cd64",
+ "stage_d_registry_sha256": "08721f62e8a19b642d0739da3a9a229fe7946463ded33cfeda0e7e46ec0c9e4f",
+ "frozen_date": "2026-12-20"
 }

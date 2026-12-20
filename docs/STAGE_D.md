@@ -1,26 +1,26 @@
-# Stage D: final confirmation (PRE-REGISTRATION DRAFT, CP-10d 0035, 2026-12-19)
+# Stage D: final confirmation (PRE-REGISTRATION, FROZEN 2026-12-20, CP-10d 0037)
 
-**Status: DRAFT.** Written before B4 is decided and before any Stage D run. Yasmeen freezes it (edits the open
-decisions at the end, then commits "Stage D frozen" with the date) before the first Stage D job is submitted; nothing
-below may change afterwards. The run set is the code in `scripts/stage_d/registry.py`; this text and that file must
-agree (tests/test_stage_d.py checks the counts quoted here).
+**Status: FROZEN** on 2026-12-20 by Yasmeen's instruction, with the draft's defaults (section "Decisions"). Written
+before any Stage D result existed (the Stage D jobs submitted on 2026-12-20 were cancelled before finishing; their
+incomplete runs are deleted and never analysed). The sha256 of this file and of `scripts/stage_d/registry.py` (the
+run set in code) are stored in docs/B4_RECORD.json; the planner, the submit scripts, every Stage D job and the
+analysis refuse to run if either file changes. tests/test_stage_d.py checks that the two agree on the counts below.
 
 ## Method slot
 
-**B4 recorded (2026-12-20, CP-10d 0036): FedPRISM = FedHera + PRISM (`fedhera_prismagg_m2`)**, docs/B4_RECORD.json,
-from the B1 / B1b report in docs/b4/prism_r_report.txt, by Yasmeen's rule (validation only): r32 / r64 do not beat
-FedHera M2 (r32 pooled 0.5495 vs 0.6675; r64 0.3976 and collapsed), FedHera + PRISM does (0.6759 vs 0.6675, +0.0084, no
-collapse, upload 1.00x M2; client side identical to M2, so the same per-tier memory). The pooled score is main +
-budget_3_6_12 at dev seeds 0-2, as in that report.
+**FedPRISM = the winner of B4**, under the rule in docs/PRISM_R.md ("B4 update"; validation only).
 
-**FedPRISM = the winner of B4.** B4 picks among {FedPRISM r16 (frozen S2), FedPRISM r32, FedPRISM r64,
-FedHera + PRISM, FedPRISM-R} under the rule in docs/PRISM_R.md ("B4 update"): pooled validation over main +
-budget_3_6_12 + k5, development seeds 0-4, no collapse, upload bytes per round <= FedHera M2, per-tier memory <= the
-tier budget, ties < 0.001 go to the simpler method. The decision is recorded once with
-`scripts/stage_d/record_b4.py` in `docs/B4_RECORD.json` (winner, who, date, the sha256 of the B4 verdict output, the
-commit). The planner's job list, the submit script, every Stage D job and the Stage D analysis refuse to run until that
-file exists and is valid. FedPRISM-R has no configs yet, so it cannot be recorded until they exist. After the record
-the method is frozen: no flag, rank, LR or schedule of it changes.
+1. Recorded 2026-12-20 (CP-10d 0036, docs/B4_RECORD.json, status **provisional**): FedHera + PRISM
+   (`fedhera_prismagg_m2`). On the B1 / B1b report (main + budget_3_6_12, dev seeds 0-2; docs/b4/prism_r_report.txt):
+   r32 / r64 do not beat FedHera M2 (r32 pooled 0.5495 vs 0.6675; r64 0.3976 and collapsed); FedHera + PRISM does
+   (0.6759 vs 0.6675, +0.0084, no collapse, upload 1.00x M2; client side identical to M2, so the same per-tier memory).
+2. **Pre-registered full-pool check** (2026-12-20, before those runs exist): the pool of the B4 rule, main +
+   budget_3_6_12 + k5 x development seeds 0-4, arms fedhera_m2 and fedhera_prismagg_m2 (fedprism r16 reported),
+   validation accuracy, last-10 mean per run, mean over the 15 runs. **The decision stands iff the full-pool gain of
+   fedhera_prismagg_m2 over fedhera_m2 is > 0 and fedhera_prismagg_m2 has no collapse; otherwise FedPRISM r16 (frozen
+   S2) is the method.** Incomplete runs never count; a missing run withholds the check. Computed by
+   `prism_r_report.py --b4-full-pool`, recorded once by `record_b4.py --finalize` (status **final**).
+3. Stage D needs status final. After that the method is frozen: no flag, rank, LR or schedule of it changes.
 
 ## Runs
 
@@ -68,47 +68,51 @@ Analysis: `python scripts/analysis/significance.py log/ --stage-d` (scripts/stag
 
 Every (dataset, setting, seed) group runs on ONE device model, pinned by node feature (scripts/sbatch/
 aoraki_gpu_nodes.conf); groups alternate L40S / RTX PRO 6000 within each dataset (about half each). Arms of a group are
-packed up to the conf's MAX_PACK per job (NI / Dolly: one per job). Time limit per job = **measured seconds per round x
-rounds x 2**, at least **8 h**, and at least **16 h** for 500-round and LLM jobs (Yasmeen, 2026-12-20). Measurements: the 3-round smoke
-(scripts/stage_c/smoke.py, one round with the full every-round evaluation) and any run with every-round test evaluation
-(CP-10 confirmation runs for S3). A job whose arm was measured only on the other device model uses that measurement
-and is flagged; a setting measured only on its dataset's main setting is used only with `--allow-proxy` (flagged).
-Unmeasured jobs get no time and no GPU-hours; the job list and the submit script refuse until every job is measured.
-The planner prints expected GPU-hours (measured) and reserved GPU-hours (limits) per dataset, cheapest first, per block
-and in total.
+packed up to the conf's MAX_PACK per job (NI / Dolly: one per job). **Time limit per job = max(4 h, 2 x measured
+seconds per round x rounds), capped at 7 days** (Yasmeen, 2026-12-20). Measurements: the 3-round smoke
+(scripts/stage_c/smoke.py: one round with the full every-round evaluation, per dataset and arm on the main setting,
+used for that arm's other settings of the same dataset, flagged) and runs with every-round test evaluation
+(CP-10 confirmation runs for S3); incomplete runs are never used. A job whose arm was measured only on the other device
+model uses that measurement (flagged). Unmeasured jobs get no time: the submit script is not written until every job
+is measured. `scripts/stage_d/make_submit.py` prints the GPU-hours per dataset and per device model, the number of jobs
+and the expected wall-clock time with 8 concurrent jobs per QOS, and splits the submit file into waves when a per-user
+submit limit is given.
 
-## Open decisions (Yasmeen, before freezing)
+## Decisions (frozen with the defaults, 2026-12-20)
 
-1. NI / Dolly-15k have no `fedhello_original` (the original engine has no causal-LM path); its primary slot there is
-   `fedhello_fixed` (Fed-HeLLo through the fedprism engine with the shared fixes). Alternative: drop the slot on the
-   LLMs (that family then has 3 datasets).
-2. CIFAR-100 primary = the Stage C paper setting (10/1.0, RoC 6:3:1, 500 rounds), so all five datasets use their paper
-   configuration; the CP-10 settings (100 rounds) go to S3. This changes the earlier proposal (CIFAR primary = CP-10
-   main, 100 rounds); either is defensible, it must be fixed before the runs.
+1. NI / Dolly-15k: the unmodified original engine **cannot run them**: it has no causal-LM loader, metric or FIM
+   (utils/original_adapter.py refuses both datasets; on CIFAR-100, LEDGAR and DomainNet-121 it runs, with only
+   DatasetSplit / load_partition rebound). So on NI / Dolly only, the `fedhello_original` slot of the primary family is
+   `fedhello_fixed` (Fed-HeLLo through the fedprism engine with the shared fixes). On the other three datasets the slot
+   is the original engine.
+2. CIFAR-100 primary = the Stage C paper setting (10/1.0, RoC 6:3:1, 500 rounds); the CP-10 settings are S3.
 3. Seeds 10-12 for secondary 500-round and LLM settings (S1, S3 r500); primary 10-14 everywhere.
-4. The a-priori LRs of docs/STAGE_C.md (LEDGAR 5e-4, DomainNet-121 0.01, NI / Dolly 3e-4) are fixed for every arm.
-5. Scope: S1 is the largest block (525 runs of mostly 500 rounds). The planner's GPU-hours after the smoke show its
-   cost; cutting it (e.g. RoC 1:1:1 on the main split only) is allowed only before freezing.
-6. FedPRISM-R needs configs before it can win B4.
+4. The a-priori LRs of docs/STAGE_C.md (LEDGAR 5e-4, DomainNet-121 0.01, NI / Dolly 3e-4), fixed for every arm.
+5. S1 is included (525 runs).
+6. The margin is 1.0 point (0.010) for every primary comparison.
 
-## Submitting (CP-10d 0036)
+## Submitting
 
-`scripts/stage_d/submit_all.sh` is the one submit script: 691 lines, each
-`bash scripts/stage_d/submit_job.sh <GPU> <TIME> <job> <seed> <configs> <arms>`, cheapest datasets first (by reserved
-GPU-hours), groups alternating L40S / RTX PRO 6000 within each dataset. It is generated by
-`scripts/stage_d/make_submit.py`. As committed, nothing is measured yet, so every TIME is its floor (8 h; 500-round and
-LLM jobs 16 h). After the smoke, `python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs
-log/` rewrites it with max(floor, 2 x measured). A job whose real duration exceeds its floor is stopped at the limit,
-so measure first. Every line refuses to submit without the B4 record; every job re-checks it on the node.
+`python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs log/ [--max-submit N]` writes
+`scripts/stage_d/submit_all.sh` (or `submit_wave_01.sh`, ... under a per-user submit limit N), every line
+`bash scripts/stage_d/submit_job.sh <GPU> <TIME> <job> <seed> <configs> <arms>`, cheapest datasets first. It refuses
+until B4 is final, this file and the registry match their frozen hashes, and every job is measured.
 
 ## Commands
 
 ```
-python scripts/stage_d/plan.py --winner fedprism_r32 --smoke log/stage_c_smoke_*/smoke.json --runs log/   # planning only
-python scripts/stage_d/record_b4.py --winner <B4 winner> --report <B4 verdict output> --by "Yasmeen"       # once
-git add docs/B4_RECORD.json && git commit -m "B4 recorded"
-scripts/stage_d/submit_stage_d.sh --smoke log/stage_c_smoke_*/smoke.json --runs log/           # dry run: plan + commands
-scripts/stage_d/submit_stage_d.sh --go --smoke log/stage_c_smoke_*/smoke.json --runs log/      # submits every job
-python scripts/analysis/significance.py log/ --stage-d                                        # after the runs
-python -m pytest -q tests/test_stage_d.py
+bash submit_b4_pool.sh                       # written by: python scripts/analysis/b4_pool_submit.py log/
+python scripts/analysis/prism_r_report.py log/ --b4-full-pool --json b4_full_pool.json
+python scripts/stage_d/record_b4.py --finalize --full-pool b4_full_pool.json
+bash scripts/stage_c/smoke_submit_all.sh     # the 3-round smoke (two lines)
+python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs log/
+bash scripts/stage_d/submit_all.sh
+python scripts/analysis/significance.py log/ --stage-d
+```
+
+Incomplete Stage D runs (cancelled or killed; seeds 10-14 with a Stage D job tag and no final round) are never used by
+any planner or report. To free their disk space (deleted, not moved; seeds 0-9 and complete runs are never selected):
+```
+python scripts/stage_d/incomplete_runs.py log/            # lists them with sizes, writes log/stage_d_incomplete.txt
+python scripts/stage_d/incomplete_runs.py log/ --delete   # deletes exactly the listed folders (each re-checked)
 ```

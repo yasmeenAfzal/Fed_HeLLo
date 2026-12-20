@@ -1,6 +1,6 @@
 """Stage D planner (CP-10d 0035, docs/STAGE_D.md): every pre-registered run (registry.py), packed into jobs of one
 (dataset, setting, seed) group on ONE device model (groups alternate L40S / RTX PRO 6000 within each dataset), with
-time limits from MEASURED seconds per round x rounds x 2 (at least 8 h; 500-round jobs at least 16 h), and the GPU-hours
+time limits from MEASURED seconds per round x rounds x 2 (at least 4 h, at most 7 days), and the GPU-hours
 per dataset (cheapest first), per block and in total.
 
 Measurements (never estimates): seconds of one round WITH every-round test evaluation, per (setting, arm, device model),
@@ -11,7 +11,8 @@ Measurements (never estimates): seconds of one round WITH every-round test evalu
 Lookup for a job's arm: the same (setting, arm, device model); else the same (setting, arm) on the other device model
 (flagged 'other GPU'); else, only with --allow-proxy, the same arm on the dataset's MAIN setting (flagged 'proxy:
 main'). Anything else is UNMEASURED: it gets no time and no GPU-hours, the totals say how many jobs lack a
-measurement, and --emit refuses (exit 4).
+measurement, and --emit refuses (exit 4). Time limit = max(4 h, 2 x measured s/round x rounds), capped at 7 days
+(CP-10d 0037). Incomplete runs are never used as measurements.
 
   python scripts/stage_d/plan.py --smoke log/stage_c_smoke_*/smoke.json --runs log/           # B4 must be recorded
   python scripts/stage_d/plan.py --winner fedprism_r32 --smoke ...                             # planning only
@@ -60,6 +61,8 @@ def measurements(smoke_files=(), run_paths=()):
     if run_paths:
         from cp10_runs import load_runs
         for (setting, arm, seed), r in load_runs(list(run_paths), verbose=False).items():
+            if not r['complete']:          # CP-10d 0037: incomplete runs are never used
+                continue
             if (r['man'].get('prism') or {}).get('prism_eval_schedule') != 'every':
                 continue
             secs = [x.get('times_s', {}).get('round') for x in r['rounds']]
@@ -118,12 +121,13 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor
             ok = all(s is not None for s in secs)
             wall_h = rnds * max(secs) / 3600.0 if ok else None
             floor = R.min_hours(ds, rnds)
-            limit_h = max(floor, R.TIME_FACTOR * wall_h) if ok else (floor if floor_unmeasured else None)
+            limit_h = (min(R.MAX_HOURS, max(floor, R.TIME_FACTOR * wall_h)) if ok
+                       else (floor if floor_unmeasured else None))
             jobs.append(dict(dataset=ds, setting_key=key, seed=seed, gpu=model, rounds=rnds, runs=chunk,
                              arms=[j['arm'] for j in chunk], configs=[j['config'] for j in chunk],
                              blocks=sorted({j['block'] for j in chunk}), sources=srcs, s_round=secs,
                              expected_h=wall_h, limit_h=limit_h, time=hms(limit_h) if limit_h else None,
-                             floor_only=not ok))
+                             floor_only=not ok, capped=bool(ok and R.TIME_FACTOR * wall_h > R.MAX_HOURS)))
     return order_cheapest(jobs)
 
 
@@ -168,7 +172,7 @@ def summary(jobs, out=print):
     out('\n' + '; '.join(f'{k}: {v[0]} jobs, {v[2]:.1f} expected / {v[3]:.1f} reserved GPU-h' for k, v in sorted(g.items())))
     if t[4]:
         out(f'\n!! {t[4]} of {t[0]} jobs have NO measurement: no expected hours for them (no estimates); with '
-            '--floor-unmeasured their limit is the floor (8 h; 500-round / LLM 16 h) and is in the reserved column.')
+            '--floor-unmeasured their limit is the 4 h floor and is in the reserved column.')
     return t
 
 
@@ -188,13 +192,19 @@ def main(argv=None):
     ap.add_argument('--runs', nargs='*', default=[])
     ap.add_argument('--allow-proxy', action='store_true')
     ap.add_argument('--floor-unmeasured', action='store_true',
-                    help='unmeasured jobs get the floor limit (8 h; 500-round / LLM 16 h) instead of being refused')
+                    help='planning only: unmeasured jobs get the 4 h floor instead of being refused (never for --emit)')
     ap.add_argument('--blocks', default='P,S1,S2,S3')
     ap.add_argument('--emit')
     ap.add_argument('--jobs', action='store_true', help='print every job')
     ap.add_argument('--check-b4', action='store_true', help='exit 0 if B4 is recorded and valid, else 3')
     a = ap.parse_args(argv)
     rec, why = R.read_b4()
+    if rec is None and a.winner is None and not a.check_b4 and not a.emit:
+        prov, _ = R.read_b4(require_final=False)
+        if prov is not None:
+            print(f'!! {why}')
+            print(f"   planning with the provisional winner {prov['winner']} (no --emit until B4 is final)")
+            a.winner = prov['winner']
     if a.check_b4:
         print(f"B4 recorded: FedPRISM = {rec['winner']} ({rec['date']}, {rec['recorded_by']})" if rec else f'!! {why}')
         return 0 if rec else 3
@@ -235,7 +245,7 @@ def main(argv=None):
     if flagged:
         print(f'note: {flagged} run times are not from the job\'s own (setting, arm, device model); see --jobs')
     if a.emit:
-        if (t[4] and not a.floor_unmeasured) or miss:
+        if t[4] or miss:
             print('!! refusing to write the job list: every job needs a measurement (or --floor-unmeasured) and a config')
             return 4
         emit(jobs, a.emit)

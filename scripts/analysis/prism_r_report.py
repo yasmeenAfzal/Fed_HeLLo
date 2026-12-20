@@ -4,6 +4,7 @@ accuracy is not read.
 
 Usage:
   python scripts/analysis/prism_r_report.py log/ [--seeds 0 1 2] [--rounds 100]
+  python scripts/analysis/prism_r_report.py log/ --b4-full-pool --json b4_full_pool.json    # CP-10d 0037
 
 Prints
   1. pooled validation table: per arm, the mean val accuracy of the last 10 rounds of each (setting, seed) run, the
@@ -172,13 +173,86 @@ def report(runs, seeds=SEEDS, n_rounds=100, out=print):
     return 0
 
 
+# ---------------------------------------------------------------------------- CP-10d 0037: the B4 full pool
+FULL_SETTINGS = ['main', 'budget_3_6_12', 'k5']
+FULL_SEEDS = [0, 1, 2, 3, 4]
+FULL_ARMS = [('fedhera_m2', 'fedhera_m2'), ('fedhera_prismagg_m2', 'fedhera_prismagg_m2'), ('fedprism_r16', FEDPRISM)]
+
+
+def b4_full_pool(runs, n_rounds=100, out=print):
+    """The pre-registered B4 full-pool check (docs/B4_RECORD.json 'full_pool', docs/PRISM_R.md): pooled validation
+    accuracy (mean of the last 10 rounds per run, mean over main + budget_3_6_12 + k5 x dev seeds 0-4 = 15 runs) of
+    fedhera_prismagg_m2 and fedhera_m2. STANDS iff the gain > 0 and fedhera_prismagg_m2 has no collapse; otherwise
+    REVERTS to FedPRISM r16. Incomplete runs never count: any missing / incomplete run, missing val accuracy or val_stats,
+    or a group on two device models -> WITHHELD (no verdict). fedprism_r16 is reported, not part of the rule."""
+    problems, vals, coll, models = [], {}, {}, {}
+    for name, ra in FULL_ARMS:
+        for st in FULL_SETTINGS:
+            for k in FULL_SEEDS:
+                r = runs.get((st, ra, k))
+                required = name != 'fedprism_r16'
+                if r is None or not r['complete'] or r['n_rounds'] < n_rounds:
+                    if required:
+                        problems.append(('MISSING' if r is None else 'INCOMPLETE') + f' {st}/{name}/seed {k}')
+                    continue
+                v = last10(r['ev'], 'val_acc')
+                if v is None and required:
+                    problems.append(f'NO val accuracy {st}/{name}/seed {k}')
+                if not any('val_stats' in e for e in r['ev']) and required:
+                    problems.append(f'NO val_stats {st}/{name}/seed {k}')
+                vals[(name, st, k)] = v
+                coll.setdefault(name, []).extend(f'{st}/seed {k}/round {t}' for t in collapsed_rounds(r['ev']))
+                if required:
+                    models.setdefault((st, k), set()).add(r['model'])
+    for (st, k), m in sorted(models.items()):
+        if len(m) > 1:
+            problems.append(f'GPU MIX ({st}, seed {k}): {sorted(m)}')
+    cols = [(st, k) for st in FULL_SETTINGS for k in FULL_SEEDS]
+    out('== B4 full pool (pre-registered 2026-12-20, docs/B4_RECORD.json): validation, last-10 mean, '
+        'main + budget_3_6_12 + k5 x dev seeds 0-4')
+    out(f'{"arm":22s} ' + ' '.join(f'{st[:3]}/s{k}' for st, k in cols) + '   pooled  collapse')
+    pooled = {}
+    for name, _ in FULL_ARMS:
+        row = [vals.get((name, st, k)) for st, k in cols]
+        have = [v for v in row if v is not None]
+        pooled[name] = float(np.mean(have)) if len(have) == len(cols) else None
+        c = coll.get(name, [])
+        out(f'{name:22s} ' + ' '.join('   -   ' if v is None else f'{v:7.4f}' for v in row) +
+            f'   {"   -  " if pooled[name] is None else f"{pooled[name]:.4f}"}  {"none" if not c else c[:3]}')
+    res = {'pool': {'settings': FULL_SETTINGS, 'seeds': FULL_SEEDS}, 'pooled': pooled,
+           'collapse_fedhera_prismagg_m2': coll.get('fedhera_prismagg_m2', []), 'problems': problems}
+    if problems:
+        for p_ in problems:
+            out('  ' + p_)
+        out('  B4 FULL POOL: WITHHELD (the pre-registered pool is not complete and consistent)')
+        res.update(verdict='WITHHELD', gain=None, winner=None)
+        return res
+    gain = pooled['fedhera_prismagg_m2'] - pooled['fedhera_m2']
+    stands = gain > 0 and not coll.get('fedhera_prismagg_m2')
+    res.update(gain=gain, verdict='STANDS' if stands else 'REVERTS',
+               winner='fedhera_prismagg_m2' if stands else 'fedprism')
+    out(f'  B4 FULL POOL: fedhera_prismagg_m2 - fedhera_m2 pooled val gain {gain:+.4f}; collapse '
+        f'{"none" if not coll.get("fedhera_prismagg_m2") else "YES"} -> '
+        + ('STANDS: FedPRISM = FedHera + PRISM' if stands else 'REVERTS: FedPRISM = FedPRISM r16 (frozen S2)'))
+    return res
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('paths', nargs='+')
     ap.add_argument('--seeds', type=int, nargs='+', default=SEEDS)
     ap.add_argument('--rounds', type=int, default=100)
+    ap.add_argument('--b4-full-pool', action='store_true', help='the pre-registered B4 full-pool check (CP-10d 0037)')
+    ap.add_argument('--json', help='with --b4-full-pool: write the result here (input of record_b4.py --finalize)')
     a = ap.parse_args(argv)
-    return report(load_runs(a.paths, verbose=False), a.seeds, a.rounds)
+    runs = load_runs(a.paths, verbose=False)
+    if a.b4_full_pool:
+        import json
+        res = b4_full_pool(runs, a.rounds)
+        if a.json:
+            Path(a.json).write_text(json.dumps(res, indent=1) + '\n')
+        return 0 if res['verdict'] != 'WITHHELD' else 2
+    return report(runs, a.seeds, a.rounds)
 
 
 if __name__ == '__main__':

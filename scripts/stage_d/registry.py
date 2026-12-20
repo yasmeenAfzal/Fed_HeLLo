@@ -36,12 +36,23 @@ S3_SETTINGS = ['staged_budget_3_6_12', 'staged_k5', 'staged_r500']   # = confirm
 S3_ARMS = ['fedhello_original', 'fedhello_fixed']
 
 MARGIN, ALPHA = 0.010, 0.05            # same bar as CP-10 (docs/PRISM.md); metric scale 0-1 for every dataset
-TIME_FACTOR = 2.0                      # time limit = measured per-round time x rounds x 2
-MIN_HOURS, MIN_HOURS_500 = 8.0, 16.0   # minimum limits; 500-round and LLM jobs 16 h (Yasmeen, 2026-12-20)
+TIME_FACTOR = 2.0                      # time limit = max(4 h, 2 x measured s/round x rounds), capped at 7 days
+MIN_HOURS, MAX_HOURS = 4.0, 7 * 24.0   # (Yasmeen, 2026-12-20, CP-10d 0037)
+CONCURRENT_PER_QOS = 8                 # for the expected wall-clock time only
 
 
 def min_hours(ds, rounds_):
-    return MIN_HOURS_500 if (rounds_ >= 500 or ds in mc.LLM) else MIN_HOURS
+    return MIN_HOURS
+
+
+# frozen files (docs/STAGE_D.md "Status"): their sha256 is in docs/B4_RECORD.json
+FROZEN = {'stage_d_frozen_sha256': os.path.join(REPO, 'docs', 'STAGE_D.md'),
+          'stage_d_registry_sha256': os.path.abspath(__file__)}
+
+
+def sha256_of(path):
+    import hashlib
+    return hashlib.sha256(open(path, 'rb').read()).hexdigest()
 PACK_LLM = 1                           # NI / Dolly: one arm per job
 
 
@@ -70,8 +81,11 @@ def exists(rel):
     return os.path.exists(os.path.join(REPO, 'config', rel))
 
 
-def read_b4(path=B4_RECORD):
-    """(record, None) when docs/B4_RECORD.json exists and is valid, else (None, reason)."""
+def read_b4(path=None, require_final=True):
+    """(record, None) when docs/B4_RECORD.json exists and is valid, else (None, reason). Valid for Stage D (default):
+    status 'final' (the pre-registered full-pool check is recorded) and docs/STAGE_D.md / this file unchanged since
+    freezing. require_final=False accepts the provisional record (planning only)."""
+    path = path or B4_RECORD
     if not os.path.exists(path):
         return None, f'B4 has not been recorded ({os.path.relpath(path, REPO)} does not exist; scripts/stage_d/record_b4.py)'
     try:
@@ -86,6 +100,13 @@ def read_b4(path=B4_RECORD):
     miss = missing_configs(rec['winner'])
     if miss:
         return None, f"winner {rec['winner']!r} has no config for {len(miss)} Stage D runs, e.g. {miss[0]}"
+    if require_final:
+        if rec.get('status') != 'final':
+            return None, (f"B4 is {rec.get('status', 'not final')}: the pre-registered full-pool check has not been "
+                          "recorded (prism_r_report.py --b4-full-pool, then record_b4.py --finalize)")
+        for k, f in FROZEN.items():
+            if rec.get(k) != sha256_of(f):
+                return None, f'{os.path.relpath(f, REPO)} changed after Stage D was frozen ({k} does not match)'
     return rec, None
 
 

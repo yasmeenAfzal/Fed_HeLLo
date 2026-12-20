@@ -77,9 +77,9 @@ def test_planner_devices_times_hours():
         assert abs(c['L40S'] - c['RTX6000']) <= 1, (ds, c)
     for j in jobs:
         assert len(j['runs']) <= (R.PACK_LLM if j['dataset'] in R.mc.LLM else 2)
-        floor = 16.0 if (j['rounds'] >= 500 or j['dataset'] in R.mc.LLM) else 8.0
         assert j['expected_h'] == pytest.approx(j['rounds'] * 10.0 / 3600)
-        assert j['limit_h'] == pytest.approx(max(floor, 2 * j['expected_h']))
+        # CP-10d 0037: max(4 h, 2 x measured), capped at 7 days
+        assert j['limit_h'] == pytest.approx(min(168.0, max(4.0, 2 * j['expected_h']))) and not j['capped']
     # a slow arm: 500 rounds x 100 s x 2 = 27.8 h -> 1-03:47:00
     meas = _meas_all(10.0)
     key = ('ledgar/pat10_roc631', 'fedra', 'L40S')
@@ -87,7 +87,12 @@ def test_planner_devices_times_hours():
     j = [x for x in P.build('fedprism_r32', meas) if x['setting_key'] == key[0] and 'fedra' in x['arms']
          and x['gpu'] == 'L40S'][0]
     assert j['time'] == '1-03:47:00' and j['limit_h'] == pytest.approx(2 * 500 * 100 / 3600)
-    assert P.hms(8.0) == '08:00:00' and P.hms(24.0) == '1-00:00:00'
+    # a job that would need more than 7 days is capped at 7 days and flagged
+    meas[key] = (2000.0, 'test input')
+    j = [x for x in P.build('fedprism_r32', meas) if x['setting_key'] == key[0] and 'fedra' in x['arms']
+         and x['gpu'] == 'L40S'][0]
+    assert j['limit_h'] == 168.0 and j['time'] == '7-00:00:00' and j['capped']
+    assert P.hms(8.0) == '08:00:00' and P.hms(24.0) == '1-00:00:00' and P.hms(4.0) == '04:00:00'
     lines = []
     tot = P.summary(P.build('fedprism_r32', _meas_all(10.0)), out=lines.append)
     assert tot[4] == 0 and tot[2] > 0 and any(x.startswith('| TOTAL') for x in lines)
@@ -108,12 +113,16 @@ def test_planner_lookup_rules():
     assert tot[4] == len(jobs) and tot[2] == 0 and any('NO measurement' in x for x in lines)
 
 
-def _smoke_file(tmp_path, s=12.0):
-    rows = []
-    for j in R.jobs('fedprism_r32', blocks=('P', 'S1', 'S2')):     # smoke.json covers the Stage C tree only
-        ds, setting = j['setting_key'].split('/')
-        for g in ('NVIDIA L40S', 'NVIDIA RTX PRO 6000 Blackwell Server Edition'):
-            rows.append(dict(dataset=ds, setting=setting, arm=j['arm'], ok=True, gpu=g, s_round_full=s))
+def _smoke_file(tmp_path, s=12.0, winners=('fedprism_r32', 'fedprism', 'fedhera_prismagg_m2')):
+    rows, seen = [], set()
+    for w in winners:
+        for j in R.jobs(w, blocks=('P', 'S1', 'S2')):     # smoke.json covers the Stage C tree only
+            ds, setting = j['setting_key'].split('/')
+            if (ds, setting, j['arm']) in seen:
+                continue
+            seen.add((ds, setting, j['arm']))
+            for g in ('NVIDIA L40S', 'NVIDIA RTX PRO 6000 Blackwell Server Edition'):
+                rows.append(dict(dataset=ds, setting=setting, arm=j['arm'], ok=True, gpu=g, s_round_full=s))
     f = tmp_path / 'smoke.json'
     f.write_text(json.dumps(rows))
     return str(f)
@@ -139,8 +148,44 @@ def test_b4_gate_record_and_emit(tmp_path):
     p = run('scripts/stage_d/record_b4.py', '--winner', 'fedprism_r32', '--report', str(rep), '--by', 'test')
     assert p.returncode == 0 and json.loads(rec.read_text())['winner'] == 'fedprism_r32'
     p = run('scripts/stage_d/record_b4.py', '--winner', 'fedprism', '--report', str(rep), '--by', 'test')
-    assert p.returncode == 2 and json.loads(rec.read_text())['winner'] == 'fedprism_r32'   # a record is final
+    assert p.returncode == 2 and json.loads(rec.read_text())['winner'] == 'fedprism_r32'   # never re-recorded
+    # CP-10d 0037: a record is provisional until the pre-registered full-pool check is finalized
+    p = run('scripts/stage_d/plan.py', '--check-b4')
+    assert p.returncode == 3 and 'not final' in p.stdout
+    pool = tmp_path / 'b4_full_pool.json'
+    pool.write_text(json.dumps({'verdict': 'REVERTS', 'winner': 'fedprism', 'gain': -0.01, 'pooled': {}}))
+    p = run('scripts/stage_d/record_b4.py', '--finalize', '--full-pool', str(pool))
+    assert p.returncode == 2 and '--freeze first' in p.stdout                  # no pre-registered rule yet
+    p = run('scripts/stage_d/record_b4.py', '--freeze')
+    assert p.returncode == 0
+    r = json.loads(rec.read_text())
+    assert r['status'] == 'provisional' and 'full_pool_rule' in r
+    assert all(r[k] == R.sha256_of(f) for k, f in R.FROZEN.items())
+    assert run('scripts/stage_d/plan.py', '--check-b4').returncode == 3
+    p = run('scripts/stage_d/plan.py', '--smoke', smoke)       # plans with the provisional winner, emits nothing
+    assert p.returncode == 0 and 'provisional winner fedprism_r32' in p.stdout
+    bad = tmp_path / 'withheld.json'
+    bad.write_text(json.dumps({'verdict': 'WITHHELD', 'winner': None, 'gain': None, 'pooled': {},
+                               'problems': ['MISSING k5/fedhera_m2/seed 4']}))
+    p = run('scripts/stage_d/record_b4.py', '--finalize', '--full-pool', str(bad))
+    assert p.returncode == 2 and json.loads(rec.read_text())['status'] == 'provisional'
+    inc = tmp_path / 'inconsistent.json'
+    inc.write_text(json.dumps({'verdict': 'REVERTS', 'winner': 'fedhera_prismagg_m2', 'gain': -0.01, 'pooled': {}}))
+    assert run('scripts/stage_d/record_b4.py', '--finalize', '--full-pool', str(inc)).returncode == 2
+    p = run('scripts/stage_d/record_b4.py', '--finalize', '--full-pool', str(pool))
+    assert p.returncode == 0, p.stdout
+    r = json.loads(rec.read_text())
+    assert (r['status'], r['winner'], r['provisional_winner']) == ('final', 'fedprism', 'fedprism_r32')
+    assert run('scripts/stage_d/record_b4.py', '--finalize', '--full-pool', str(pool)).returncode == 2   # final
+    assert run('scripts/stage_d/record_b4.py', '--freeze').returncode == 2
     assert run('scripts/stage_d/plan.py', '--check-b4').returncode == 0
+    # a frozen file that changes afterwards invalidates the record
+    r2 = dict(r, stage_d_frozen_sha256='0' * 64)
+    rec2 = tmp_path / 'changed.json'
+    rec2.write_text(json.dumps(r2))
+    p = subprocess.run([PY, 'scripts/stage_d/plan.py', '--check-b4'], cwd=REPO, capture_output=True, text=True,
+                       env=dict(env, STAGE_D_B4_RECORD=str(rec2)))
+    assert p.returncode == 3 and 'changed after Stage D was frozen' in p.stdout
     p = run('scripts/stage_d/plan.py', '--emit', str(tmp_path / 'none.tsv'))       # no measurements
     assert p.returncode == 4 and not (tmp_path / 'none.tsv').exists()
     p = run('scripts/stage_d/plan.py', '--emit', str(tmp_path / 'j.tsv'), '--smoke', smoke)   # S3 unmeasured
@@ -149,7 +194,7 @@ def test_b4_gate_record_and_emit(tmp_path):
     assert p.returncode == 0, p.stdout
     lines = (tmp_path / 'j.tsv').read_text().splitlines()
     assert lines[0].startswith('job\tgpu\ttime')
-    assert len(lines) - 1 == len(P.build('fedprism_r32', _meas_all(), blocks=('P', 'S1', 'S2')))
+    assert len(lines) - 1 == len(P.build('fedprism', _meas_all(), blocks=('P', 'S1', 'S2')))
     assert all(x.split('\t')[1] in ('L40S', 'RTX6000') for x in lines[1:])
     assert {int(x.split('\t')[3]) for x in lines[1:]} == set(R.SEEDS_FULL)
 
@@ -221,8 +266,14 @@ def test_family_rows_on_real_runs(env, tmp_path):
 # ------------------------------------------------------------------ CP-10d 0036: B4 recorded, the one submit script
 def test_b4_recorded_fedhera_prism():
     rec, why = R.read_b4()
+    assert rec is None and 'provisional' in why          # CP-10d 0037: Stage D waits for the full-pool check
+    rec, why = R.read_b4(require_final=False)
     assert rec is not None, why
     assert rec['winner'] == 'fedhera_prismagg_m2' and R.missing_configs(rec['winner']) == []
+    assert rec['status'] == 'provisional' and 'gain over fedhera_m2 is > 0' in rec['full_pool_rule']
+    assert 'otherwise FedPRISM r16' in rec['full_pool_rule']
+    for k, f in R.FROZEN.items():                         # docs/STAGE_D.md and registry.py as frozen
+        assert rec[k] == R.sha256_of(f), f
     import hashlib
     rep = os.path.join(REPO, rec['b4_report'])
     assert hashlib.sha256(open(rep, 'rb').read()).hexdigest() == rec['b4_report_sha256']
@@ -231,23 +282,49 @@ def test_b4_recorded_fedhera_prism():
     assert 'B1b fedprism_r32 - fedhera_m2 pooled val -0.1180; collapse none -> NOT MET' in txt
 
 
-def test_submit_all_lines():
-    import make_submit as MS
-    p = subprocess.run([PY, os.path.join(REPO, 'scripts/stage_d/make_submit.py'), '--check'], capture_output=True,
-                       text=True)
+def _final_record(tmp_path, winner='fedhera_prismagg_m2'):
+    """A copy of the committed record, finalized (as record_b4.py --finalize would write it after STANDS)."""
+    rec = json.load(open(os.path.join(REPO, 'docs', 'B4_RECORD.json')))
+    rec.update(status='final', winner=winner)
+    f = tmp_path / 'B4_final.json'
+    f.write_text(json.dumps(rec))
+    return str(f)
+
+
+def _hours(t):
+    d, hm = t.split('-') if '-' in t else ('0', t)
+    h, m, _ = hm.split(':')
+    return int(d) * 24 + int(h) + int(m) / 60
+
+
+def test_make_submit(tmp_path):
+    out = tmp_path / 'out'
+    out.mkdir()
+    env = dict(os.environ, STAGE_D_B4_RECORD=_final_record(tmp_path), STAGE_D_SUBMIT_DIR=str(out))
+    ms = os.path.join(REPO, 'scripts/stage_d/make_submit.py')
+    run = lambda *a: subprocess.run([PY, ms] + list(a), cwd=REPO, env=env, capture_output=True, text=True)  # noqa
+    p = run()                                                       # no measurements: nothing written
+    assert p.returncode == 4 and not os.listdir(out)
+    p = subprocess.run([PY, ms], cwd=REPO, capture_output=True, text=True,
+                       env=dict(env, STAGE_D_B4_RECORD=os.path.join(REPO, 'docs', 'B4_RECORD.json')))
+    assert p.returncode == 3 and 'provisional' in p.stdout and not os.listdir(out)   # B4 not final
+    smoke = _smoke_file(tmp_path, s=12.0)
+    p = run('--smoke', smoke)
     assert p.returncode == 0, p.stdout
-    lines = open(MS.OUT).read().splitlines()
-    jobs = P.build('fedhera_prismagg_m2', {}, floor_unmeasured=True)
-    assert len(lines) == len(jobs) and all(x.startswith('bash scripts/') for x in lines)
-    tot = defaultdict(float)
-    order = []
+    jobs = P.build('fedhera_prismagg_m2', P.measurements([smoke]), allow_proxy=True)
+    lines = (out / 'submit_all.sh').read_text().splitlines()
+    assert len(lines) == len(jobs) and all(x.startswith('bash scripts/stage_d/submit_job.sh ') for x in lines)
+    assert f'jobs: {len(jobs)} ' in p.stdout
+    assert 'L40S:' in p.stdout and 'RTX6000:' in p.stdout and '| TOTAL |' in p.stdout       # GPU-h per model, dataset
+    assert 'wall-clock, QOS gpu_advanced, 8 concurrent: expected' in p.stdout
+    assert 'wall-clock, QOS rtx6000_unlimited, 8 concurrent: expected' in p.stdout
+    assert 'proxy: main' in p.stdout            # S3 and non-main settings use the main-setting smoke, flagged
+    tot, order = defaultdict(float), []
     for x, j in zip(lines, jobs):
         f = x.split()
         gpu, time, seed, cfgs = f[2], f[3], int(f[5]), f[6].split(':')
         assert gpu in ('L40S', 'RTX6000') and seed in R.SEEDS_FULL and cfgs == j['configs']
-        need = 16 if (j['rounds'] >= 500 or j['dataset'] in R.mc.LLM) else 8
-        d, hm = time.split('-') if '-' in time else ('0', time)
-        assert int(d) * 24 + int(hm.split(':')[0]) + int(hm.split(':')[1]) / 60 >= need, x
+        assert _hours(time) == pytest.approx(min(168, max(4.0, 2 * j['rounds'] * 12.0 / 3600)), abs=1 / 60), x
         tot[j['dataset']] += j['limit_h']
         if not order or order[-1] != j['dataset']:
             order.append(j['dataset'])
@@ -255,20 +332,30 @@ def test_submit_all_lines():
     assert [tot[d] for d in order] == sorted(tot[d] for d in order)  # cheapest datasets first
     c = Counter(x.split()[2] for x in lines)
     assert abs(c['L40S'] - c['RTX6000']) / len(lines) < 0.1
-    smoke = open(MS.SMOKE_OUT).read().splitlines()
-    assert smoke == ['bash scripts/stage_c/submit_smoke_half.sh A L40S 16:00:00',
-                     'bash scripts/stage_c/submit_smoke_half.sh B RTX6000 16:00:00']
+    # waves under a per-user submit limit: same lines, same order, old files replaced
+    p = run('--smoke', smoke, '--max-submit', '100')
+    assert p.returncode == 0, p.stdout
+    waves = sorted(out.glob('submit_wave_*.sh'))
+    assert not (out / 'submit_all.sh').exists() and len(waves) == -(-len(lines) // 100)
+    assert [w.name for w in waves][:2] == ['submit_wave_01.sh', 'submit_wave_02.sh']
+    assert sum((w.read_text().splitlines() for w in waves), []) == lines
+    assert all(len(w.read_text().splitlines()) <= 100 for w in waves)
+    assert (out / 'smoke_submit_all.sh').read_text().splitlines() == [
+        'bash scripts/stage_c/submit_smoke_half.sh A L40S 16:00:00',
+        'bash scripts/stage_c/submit_smoke_half.sh B RTX6000 16:00:00']
+    assert not os.path.exists(os.path.join(REPO, 'scripts/stage_d/submit_all.sh'))   # never a committed stale file
 
 
 def test_submit_job_refuses_without_b4(tmp_path):
     for f in ('scripts/stage_d/submit_job.sh', 'scripts/stage_c/submit_smoke_half.sh'):
         assert subprocess.run(['bash', '-n', os.path.join(REPO, f)]).returncode == 0
-    env = dict(os.environ, STAGE_D_B4_RECORD=str(tmp_path / 'missing.json'),
-               PATH=os.path.dirname(PY) + os.pathsep + os.environ.get('PATH', ''))
-    first = open(os.path.join(REPO, 'scripts/stage_d/submit_all.sh')).readline().split()
-    p = subprocess.run(first, cwd=REPO, env=env, capture_output=True, text=True)
-    assert p.returncode == 3 and 'B4 is not recorded' in p.stdout
-    p = subprocess.run(['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '16:00:00', '0', '10',
+    env = dict(os.environ, PATH=os.path.dirname(PY) + os.pathsep + os.environ.get('PATH', ''))
+    cfg = R.jobs('fedhera_prismagg_m2')[0]
+    line = ['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '04:00:00', '0', '10', cfg['config'], cfg['arm']]
+    for rec in (str(tmp_path / 'missing.json'), os.path.join(REPO, 'docs', 'B4_RECORD.json')):   # missing; provisional
+        p = subprocess.run(line, cwd=REPO, env=dict(env, STAGE_D_B4_RECORD=rec), capture_output=True, text=True)
+        assert p.returncode == 3 and 'B4 is not final' in p.stdout
+    p = subprocess.run(['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '04:00:00', '0', '10',
                         'experiments/stage_c/ledgar/pat10_roc631/sc_nope.yaml', 'nope'], cwd=REPO,
-                       env=dict(env, STAGE_D_B4_RECORD=R.B4_RECORD), capture_output=True, text=True)
+                       env=dict(env, STAGE_D_B4_RECORD=_final_record(tmp_path)), capture_output=True, text=True)
     assert p.returncode == 2 and 'missing config' in p.stdout
