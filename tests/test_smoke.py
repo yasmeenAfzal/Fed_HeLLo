@@ -36,6 +36,9 @@ def test_halves_cover_every_arm_and_both_gpus():
     main = mc.main_settings()
     assert {(d, a) for d, _, a, _ in allp} == {(d, a) for d in main for a in mc.arms(d)}
     for d in main:
+        if d in smoke.PIN_HALF:   # CP-10d 0040: LEDGAR only on the RTX PRO 6000 (half B)
+            assert not any(x[0] == d for x in (A if smoke.PIN_HALF[d] == 'B' else B))
+            continue
         assert any(x[0] == d for x in A) and any(x[0] == d for x in B)
 
 

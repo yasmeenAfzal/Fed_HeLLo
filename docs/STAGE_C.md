@@ -145,3 +145,51 @@ every `log/stage_c_smoke_*/exit.tsv` and `smoke.json`: exit code != 0, a failed 
 in any job is never resubmitted), one line per half, `bash scripts/stage_c/submit_smoke_half.sh <A|B> <L40S|RTX6000>
 16:00:00 <ds:arm,...>`. `python scripts/stage_c/smoke.py merge` writes `log/stage_c_smoke_merged.json`: one row per
 smoke run (94), the latest passed measurement of each.
+
+## Smoke failures fixed (CP-10d 0040; jobs 6873370 half A / L40S, 6873381 half B / RTX PRO 6000)
+
+| class | runs | cause (from the .err files) | fix | test (CPU, no mocks; tests/test_cp10d_0040.py) |
+|---|---|---|---|---|
+| C | fedhello_fixed, fedhello_fedavgm_m05 on NI / Dolly | allocation probabilities: "bitmask DP supports l <= 20" (24 layers) | utils/prism.py: exact DP over counts of equal-q layers for l > 20 (bitmask DP unchanged for l <= 20) | equal to the bitmask DP (1e-12); numpy sampler 200k draws; a 24-layer engine run that failed before |
+| E | NI / Dolly fedprism-family arms on the L40S (OOM in round 0) | accelerate 0.21 native fp16 stores `model.forward` (bound to the model) and `_original_forward` on the model: a reference cycle, so every client / evaluation deep copy (about 5.7 GB for LLaMA-1B in fp32) lived until Python's cyclic GC ran; deepcopy passes the cycle on | utils/mem.py `release_amp_wrapper` after local training, the drift oracle, prism_eval, the LLM evaluation, stage_c.evaluate, and `on_copy` around test.test_vit (original, unchanged) | copies alive without the fix, freed by reference counting with it; the real lora_tuning with mixed precision |
+| D | NI / Dolly arms on the RTX PRO 6000 (after training, in the round-3 evaluation) | transformers 4.31 generate(): `next_tokens.tile(..).ne(eos).prod(dim=0)` is a jiterator kernel; NVRTC 11.8 rejects sm_120 | utils/eval_ext.greedy_generate: generate() with eos off (explicit generation config), a stopping criterion when every row has emitted eos, each row cut at its first eos; main.py start-up CUDA check (utils/cuda_check.py) | same tokens and decoded strings as stock generate() (LLaMA and OPT, left padding, several eos sets); dispatched-op audit: stock calls prod, ours no jiterator-family op; AST scan of our code |
+| A | cifar100 fedplora (L40S) | OOM with a co-packed run on the card | resubmitted one per GPU; Stage D packs from its measured peak | |
+| B | 18 LEDGAR arms | OOM in round 0 (not the cache): 43.6 GB allocated by one fedprism-family run on a 44.4 GB L40S; two runs do not fit one RTX PRO 6000 | LEDGAR pinned to the RTX PRO 6000 (smoke half B; Stage D, docs/STAGE_D.md amendment 2026-12-21), one per GPU until its peak is measured | |
+
+No op used only by the original engine needed a pin: the original-engine arms of half B trained and evaluated on the
+RTX PRO 6000; NI / Dolly never run through the original engine.
+
+Peak memory: main.py prints `STAGE_C_PEAK_MEM {...}` (torch peak allocated / reserved, GB) at exit; `smoke.py check`
+stores it as peak_gb in smoke.json; scripts/stage_d/plan.py packs n = min(MAX_PACK, floor((GPU GB - 1) / (1.3 x
+peak))) runs per job (Yasmeen, 2026-12-21), NI / Dolly one per job, unmeasured arms one per job.
+
+Resubmission: `smoke.py failed` uses only the latest attempt of each run (an older pass does not count); its lines keep
+each run's half (LEDGAR: half B), one run per GPU (5th argument of submit_smoke_half.sh), 16 h, NI / Dolly 24 h with one
+job per (half, dataset). `--remeasure-memory` adds the passed non-LLM runs whose attempt logged no peak (all runs
+before 0040), so that Stage D can pack them; without it they run one per job in Stage D.
+
+## LLM evaluation cost (CP-10d 0040; a proposal, NOT adopted)
+
+Measured in the smoke (`python scripts/stage_c/smoke.py costs`): the smoke evaluates the full test set in round 3
+only, so test evaluation = round 3 - mean(rounds 1, 2), for the four LLM runs that passed (all on the L40S):
+
+| run | s per round 1 / 2 / 3 | train s / round | test evaluation s |
+|---|---|---|---|
+| dolly15k exclusive | 21 / 0 / 663 | 11 | 653 |
+| dolly15k fedplora | 374 / 535 / 1028 | 455 | 573 |
+| natural_instruction exclusive | 53 / 1 / 1196 | 27 | 1169 |
+| natural_instruction fedplora | 2317 / 2431 / 3364 | 2374 | 990 |
+
+Training rounds 1-2 of the other arms (half B, RTX PRO 6000, before the evaluation failed): Dolly 262-347 / 382-638 s,
+NI 1771-2086 / 1870-2527 s. So one full Dolly evaluation (573-653 s) costs about as much as one to two training rounds,
+one NI evaluation (990-1169 s) about half a training round. Stage D has 175 runs per LLM dataset, 25 rounds each, test
+every round: 175 x 25 evaluations = 696-794 GPU-h for Dolly and 1203-1421 GPU-h for NI (from the measured range above;
+devices differ between the two measurements).
+
+Proposal (for your decision; it would need a dated STAGE_D amendment before any Stage D run): NI / Dolly evaluate
+the test set in rounds 5, 10, 15 and in each of the last 10 rounds (16-25), i.e. `prism_eval_schedule: sparse`,
+`prism_eval_test_every: 5`, `prism_eval_test_last: 10` (already implemented in all three engines). The endpoint (mean
+of the last 10 rounds) uses exactly the same 10 evaluations, so it is unchanged; best-over-rounds would be over 13
+evaluated rounds instead of 25. Saving: 12 of 25 evaluations per run, 1.9-2.2 h per Dolly run and 3.3-3.9 h per NI run,
+334-381 + 578-682 GPU-h in total. No evaluation subset is proposed: it would change the endpoint's test population, and
+the schedule alone removes about half of the evaluation cost.

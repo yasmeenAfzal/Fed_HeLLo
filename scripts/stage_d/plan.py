@@ -17,6 +17,16 @@ measurement, and --emit refuses (exit 4). Time limit = max(4 h, 2 x measured s/r
   python scripts/stage_d/plan.py --smoke log/stage_c_smoke_*/smoke.json --runs log/           # B4 must be recorded
   python scripts/stage_d/plan.py --winner fedprism_r32 --smoke ...                             # planning only
   python scripts/stage_d/plan.py --emit jobs.tsv ...                                           # for submit_stage_d.sh
+
+CP-10d 0040 (docs/STAGE_D.md, amendment 2026-12-21), memory-based packing and device pins:
+  * smoke measurements use only the LATEST smoke attempt of each (dataset, arm) (the merged file of
+    scripts/stage_c/smoke.py merge, or the highest job id among several per-job smoke.json files);
+  * per-arm memory = PACK_MEM_FACTOR (1.3) x the measured peak reserved GPU memory of that arm (smoke peak_gb, any
+    device model, the dataset's main setting); a job packs n = min(MAX_PACK, floor(usable GB / max per-arm memory of
+    its arms)) runs, usable GB = the conf's GPU_MEM_MIB / 1024 - CONTEXT_GB; NI / Dolly 1 per job; an arm without a
+    measured peak runs alone (n = 1, flagged);
+  * device pins: LEDGAR runs on the RTX PRO 6000 only (PIN_GPU); any other dataset with an arm whose per-arm memory
+    exceeds the L40S's usable memory is pinned the same way (printed). Every group still runs on ONE device model.
 """
 import argparse
 import glob
@@ -33,6 +43,9 @@ import registry as R  # noqa: E402
 
 sys.path.insert(0, os.path.join(R.REPO, 'scripts', 'analysis'))
 GPUS = ['L40S', 'RTX6000']
+PACK_MEM_FACTOR = 1.3          # Yasmeen, 2026-12-21: per-arm memory = 1.3 x measured peak
+CONTEXT_GB = 1.0               # per GPU: CUDA context / driver, not counted in torch's reserved memory
+PIN_GPU = {'ledgar': 'RTX6000'}   # one LEDGAR run had 43.6 GB allocated at its OOM on a 44.4 GB L40S (job 6873370)
 
 
 def gpu_model(name):
@@ -49,15 +62,75 @@ def max_pack():
     return out
 
 
-def measurements(smoke_files=(), run_paths=()):
-    """{(setting_key, config_arm, model): (seconds per round, source)}; several values -> their median."""
-    vals = defaultdict(list)
+def gpu_mem_gb():
+    out = {}
+    for line in open(os.path.join(R.REPO, 'scripts', 'sbatch', 'aoraki_gpu_nodes.conf')):
+        f = line.split()
+        if f and not line.startswith('#') and f[0] in GPUS:
+            out[f[0]] = int(f[3]) / 1024.0
+    return out
+
+
+def _job_of(f, r):
+    import re
+    if r.get('smoke_job') is not None:
+        return int(r['smoke_job'])
+    m = re.search(r'stage_c_smoke_(\d+)', f)
+    return int(m.group(1)) if m else -1
+
+
+def smoke_rows(smoke_files=()):
+    """The latest attempt's row per (dataset, setting, arm) over the given smoke files (CP-10d 0040)."""
+    best = {}
     for pat in smoke_files:
         for f in glob.glob(pat):
             for r in json.load(open(f)):
-                if r.get('ok') and r.get('s_round_full'):
-                    vals[(f"{r['dataset']}/{r['setting']}", r['arm'], gpu_model(r.get('gpu')))].append(
-                        (float(r['s_round_full']), f'smoke {os.path.basename(os.path.dirname(f))}'))
+                key = (r['dataset'], r.get('setting'), r['arm'])
+                job = _job_of(f, r)
+                if key not in best or job >= best[key][0]:
+                    best[key] = (job, f, r)
+    return best
+
+
+def peaks(smoke_files=()):
+    """{(dataset, arm): peak reserved GB} of the latest attempt, if it passed and logged its peak (largest over
+    settings)."""
+    out = {}
+    for (ds, _, arm), (_, _, r) in smoke_rows(smoke_files).items():
+        if r.get('ok') and r.get('peak_gb'):
+            out[(ds, arm)] = max(out.get((ds, arm), 0.0), float(r['peak_gb']))
+    return out
+
+
+def pack_for(ds, arms, model, pk, pack_conf, mem):
+    """(runs per job, note) for the arms of one group on `model` (module doc)."""
+    if ds in R.mc.LLM:
+        return R.PACK_LLM, 'LLM: 1 per job'
+    need = [PACK_MEM_FACTOR * pk[(ds, a)] for a in arms if (ds, a) in pk]
+    if len(need) < len(arms):
+        return 1, 'memory unmeasured: 1 per job'
+    usable = mem[model] - CONTEXT_GB
+    n = max(1, min(pack_conf.get(model, 1), int(usable // max(need))))
+    return n, f'{PACK_MEM_FACTOR} x peak {max(need) / PACK_MEM_FACTOR:.1f} GB -> {n} per {usable:.1f} GB'
+
+
+def device_pins(pk, mem):
+    """{dataset: 'RTX6000'}: PIN_GPU plus every dataset with an arm whose per-arm memory exceeds the L40S."""
+    pins = dict(PIN_GPU)
+    for (ds, a), g in pk.items():
+        if PACK_MEM_FACTOR * g > mem['L40S'] - CONTEXT_GB:
+            pins.setdefault(ds, 'RTX6000')
+    return pins
+
+
+def measurements(smoke_files=(), run_paths=()):
+    """{(setting_key, config_arm, model): (seconds per round, source)}; several values -> their median. Smoke files:
+    the latest attempt of each (dataset, arm) only (CP-10d 0040)."""
+    vals = defaultdict(list)
+    for _, (job, f, r) in smoke_rows(smoke_files).items():
+        if r.get('ok') and r.get('s_round_full'):
+            vals[(f"{r['dataset']}/{r['setting']}", r['arm'], gpu_model(r.get('gpu')))].append(
+                (float(r['s_round_full']), f'smoke {job}'))
     if run_paths:
         from cp10_runs import load_runs
         for (setting, arm, seed), r in load_runs(list(run_paths), verbose=False).items():
@@ -97,19 +170,23 @@ def hms(h):
     return (f'{d}-' if d else '') + f'{m // 60:02d}:{m % 60:02d}:00'
 
 
-def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False):
+def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False, pk=None):
+    """pk: {(dataset, arm): measured peak GB} (peaks()); None = no memory measurements (every non-LLM job 1 run)."""
     runs = R.jobs(winner, check=False, blocks=blocks)
     groups = defaultdict(list)
     for j in runs:
         groups[(j['dataset'], j['setting_key'], j['seed'])].append(j)
     pack = max_pack()
+    mem = gpu_mem_gb()
+    pk = pk or {}
+    pins = device_pins(pk, mem)
     jobs = []
     per_ds_count = defaultdict(int)
     for (ds, key, seed) in sorted(groups):
-        model = GPUS[per_ds_count[ds] % 2]          # half / half within each dataset, deterministic
+        model = pins.get(ds) or GPUS[per_ds_count[ds] % 2]   # half / half within each dataset, unless pinned
         per_ds_count[ds] += 1
         members = sorted(groups[(ds, key, seed)], key=lambda j: j['arm'])
-        n = R.PACK_LLM if ds in R.mc.LLM else pack.get(model, 1)
+        n, pack_note = pack_for(ds, [j['arm'] for j in members], model, pk, pack, mem)
         for i in range(0, len(members), n):
             chunk = members[i:i + n]
             rnds = max(R.rounds(j['config']) for j in chunk)
@@ -127,7 +204,8 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor
                              arms=[j['arm'] for j in chunk], configs=[j['config'] for j in chunk],
                              blocks=sorted({j['block'] for j in chunk}), sources=srcs, s_round=secs,
                              expected_h=wall_h, limit_h=limit_h, time=hms(limit_h) if limit_h else None,
-                             floor_only=not ok, capped=bool(ok and R.TIME_FACTOR * wall_h > R.MAX_HOURS)))
+                             floor_only=not ok, capped=bool(ok and R.TIME_FACTOR * wall_h > R.MAX_HOURS),
+                             pack_n=n, pack_note=pack_note, pinned=ds in pins))
     return order_cheapest(jobs)
 
 
@@ -229,7 +307,7 @@ def main(argv=None):
         print(f'!! {winner} has no config for {len(miss)} runs (e.g. {miss[0]}); these jobs cannot run')
     meas = measurements(a.smoke, a.runs)
     print(f'measurements: {len(meas)} (setting, arm, device model) entries')
-    jobs = build(winner, meas, a.allow_proxy, blocks, a.floor_unmeasured)
+    jobs = build(winner, meas, a.allow_proxy, blocks, a.floor_unmeasured, pk=peaks(a.smoke))
     if a.jobs:
         print('\n| job | dataset | setting | seed | GPU | rounds | arms | s/round | source | expected h | limit |')
         print('|---|---|---|---|---|---|---|---|---|---|---|')

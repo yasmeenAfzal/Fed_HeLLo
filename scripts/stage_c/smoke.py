@@ -12,6 +12,12 @@ config/experiments/stage_c_smoke/..., which the analysis loaders (scripts/analys
 
 Halves: in each dataset the arms (sorted) alternate between half A and half B; scripts/stage_c/submit_smoke.sh runs
 half A on an L40S and half B on an RTX PRO 6000, so every dataset is exercised on both device models.
+CP-10d 0040: LEDGAR is pinned to half B (RTX PRO 6000, one run per GPU): one LEDGAR run of the fedprism-family engines
+(BERT, batch 128 x 512 tokens, fp16) had 43.6 GB allocated when it ran out of memory on an L40S (44.4 GB) in round 0
+(job 6873370), so it cannot run there even alone. Stage D pins LEDGAR the same way (scripts/stage_d/plan.py).
+  python scripts/stage_c/smoke.py costs [--smoke log/stage_c_smoke_merged.json]   # CP-10d 0040: LLM train vs eval
+Each run's .out ends with main.py's STAGE_C_PEAK_MEM line (utils/mem.py); check stores it as peak_gb (peak reserved,
+GB) and peak_alloc_gb in smoke.json. status / failed / merge use only the LATEST attempt of each run.
 The wrapper config adds only: round = 3; for the LLMs the test set (full, greedy generation) is evaluated in the last
 round only (prism_eval_schedule sparse, test_last 1), because generation dominates their cost; so the third round's
 time is a measured round WITH the every-round evaluation of the real runs. Nothing else changes.
@@ -39,6 +45,9 @@ SMOKE_DIR = os.path.join(REPO, 'config', 'experiments', 'stage_c_smoke')
 SC = os.path.join(REPO, 'config', 'experiments', 'stage_c')
 
 
+PIN_HALF = {'ledgar': 'B'}   # CP-10d 0040 (see above)
+
+
 def plan(half=None, datasets=None, only=None):
     main = mc.main_settings()
     out = []
@@ -47,7 +56,7 @@ def plan(half=None, datasets=None, only=None):
             continue
         arms = sorted(mc.arms(ds))
         for j, arm in enumerate(arms):
-            h = 'A' if j % 2 == 0 else 'B'
+            h = PIN_HALF.get(ds) or ('A' if j % 2 == 0 else 'B')
             if (half is None or h == half) and (only is None or (ds, arm) in only):
                 out.append((ds, main[ds], arm, h))
     return out
@@ -68,6 +77,8 @@ def parse_only(text):
 # ------------------------------------------------------------------ CP-10d 0038: failed runs, resubmission, merge
 HALF_GPU = {'A': 'L40S', 'B': 'RTX6000'}
 SMOKE_TIME = '16:00:00'
+SMOKE_TIME_LLM = '24:00:00'   # CP-10d 0040: NI / Dolly resubmissions, one job per (half, dataset), one run at a time
+RESUBMIT_PACK = 1             # failed runs have no measured peak memory, so they run one per GPU
 _JOB = re.compile(r'stage_c_smoke_(\d+)$')
 
 
@@ -100,53 +111,93 @@ def _exits(d):
     return out
 
 
-def status(log_root='log'):
-    """{(ds, arm): (ok, reason, job)} over every smoke job: ok if any job's check passed it (smoke.json ok);
-    otherwise the latest job's reason: its exit code in exit.tsv, its failed check, or never run."""
-    st = {(ds, arm): (False, 'never run', None) for ds, _, arm, _ in plan()}
+def latest(log_root='log'):
+    """{(ds, arm): (job, folder, exit (code, seconds) or None, smoke.json row or None)} for the LATEST smoke job that
+    attempted each run (it has an exit.tsv line or a smoke.json row for it). Older attempts are ignored (CP-10d 0040:
+    a run that passed in an old job and failed in a newer one counts as failed)."""
+    out = {}
     for job, d in smoke_jobs(log_root):
         rows = {(r['dataset'], r['arm']): r for r in _rows(d)}
-        for key, (code, _) in _exits(d).items():
-            if key not in st or st[key][0]:
-                continue
-            r = rows.get(key)
-            if r is not None and r.get('ok'):
-                st[key] = (True, 'ok', job)
-            elif code != 0:
-                st[key] = (False, f'exit code {code} (job {job}, {d}/{key[0]}_{key[1]}.err)', job)
-            else:
-                st[key] = (False, f"check failed: {(r or {}).get('error', 'not in smoke.json')} (job {job})", job)
-        for key, r in rows.items():          # a passed check counts even without an exit.tsv line
-            if key in st and r.get('ok') and not st[key][0]:
-                st[key] = (True, 'ok', job)
+        ex = _exits(d)
+        for key in set(rows) | set(ex):
+            out[key] = (job, d, ex.get(key), rows.get(key))
+    return out
+
+
+def status(log_root='log'):
+    """{(ds, arm): (ok, reason, job)} from the latest attempt of each run only: ok if that job's check passed it."""
+    st = {(ds, arm): (False, 'never run', None) for ds, _, arm, _ in plan()}
+    for key, (job, d, ex, r) in latest(log_root).items():
+        if key not in st:
+            continue
+        if r is not None and r.get('ok'):
+            st[key] = (True, 'ok', job)
+        elif ex is not None and ex[0] != 0:
+            st[key] = (False, f'exit code {ex[0]} (job {job}, {d}/{key[0]}_{key[1]}.err)', job)
+        else:
+            st[key] = (False, f"check failed: {(r or {}).get('error', 'not in smoke.json')} (job {job})", job)
     return st
 
 
-def resubmit_lines(st):
-    """One line per half with failed runs: bash scripts/stage_c/submit_smoke_half.sh <half> <GPU> 16:00:00 <ds:arm,..>
-    (each run keeps its half, so its device model)."""
+def unmeasured_memory(log_root='log'):
+    """{(ds, arm)} whose latest attempt passed but logged no peak memory (smoke jobs before CP-10d 0040). NI / Dolly
+    are left out: they run one per GPU whatever their memory."""
+    return {k for k, (job, d, ex, r) in latest(log_root).items()
+            if r and r.get('ok') and not r.get('peak_gb') and k[0] not in mc.LLM}
+
+
+def resubmit_lines(st, extra=()):
+    """Lines that resubmit the failed runs of the latest attempts, each in its half (so its device model; LEDGAR is
+    pinned to half B), one run per GPU (RESUBMIT_PACK):
+      bash scripts/stage_c/submit_smoke_half.sh <half> <GPU> 16:00:00 <ds:arm,..> 1        (non-LLM runs, one line)
+      bash scripts/stage_c/submit_smoke_half.sh <half> <GPU> 24:00:00 <ds:arm,..> 1        (one line per LLM dataset)"""
     half = {(ds, arm): h for ds, _, arm, h in plan()}
     by = {}
     for key in sorted(st):
-        if not st[key][0]:
-            by.setdefault(half[key], []).append(f'{key[0]}:{key[1]}')
-    return [f'bash scripts/stage_c/submit_smoke_half.sh {h} {HALF_GPU[h]} {SMOKE_TIME} {",".join(v)}'
-            for h, v in sorted(by.items())]
+        if not st[key][0] or key in set(extra):
+            group = key[0] if key[0] in mc.LLM else ''
+            by.setdefault((half[key], group), []).append(f'{key[0]}:{key[1]}')
+    return [f'bash scripts/stage_c/submit_smoke_half.sh {h} {HALF_GPU[h]} {SMOKE_TIME_LLM if g else SMOKE_TIME} '
+            f'{",".join(v)} {RESUBMIT_PACK}' for (h, g), v in sorted(by.items())]
 
 
 def merge(log_root='log'):
-    """One row per smoke run (all 94): the passed row of the latest job that passed it, else the latest row seen
-    (ok False), else a 'never run' row. Each row gets smoke_job. make_submit.py / plan.py read only ok rows."""
-    best = {}
-    for job, d in smoke_jobs(log_root):
-        for r in _rows(d):
-            key = (r['dataset'], r['arm'])
-            r = dict(r, smoke_job=job)
-            if key not in best or r.get('ok') or not best[key].get('ok'):
-                best[key] = r
+    """One row per smoke run (all 94): the row of its latest attempt (ok or not; an attempt with an exit code but no
+    smoke.json row gets ok False), else a 'never run' row. Each row gets smoke_job. make_submit.py / plan.py read only
+    ok rows."""
+    lat = latest(log_root)
     out = []
     for ds, setting, arm, _ in plan():
-        out.append(best.get((ds, arm), dict(dataset=ds, setting=setting, arm=arm, ok=False, error='never run')))
+        if (ds, arm) not in lat:
+            out.append(dict(dataset=ds, setting=setting, arm=arm, ok=False, error='never run'))
+            continue
+        job, d, ex, r = lat[(ds, arm)]
+        if r is None:
+            r = dict(dataset=ds, setting=setting, arm=arm, ok=False,
+                     error=f'exit code {ex[0]}, not checked' if ex else 'not checked')
+        out.append(dict(r, smoke_job=job))
+    return out
+
+
+def costs(rows):
+    """CP-10d 0040: per LLM run that passed, seconds of training vs of the test evaluation per round. The smoke
+    evaluates the full test set in round 3 only, so: train = mean of rounds 1-2, eval = round 3 - train. When the run
+    directory's rounds.jsonl is present its own split (times_s train / eval) is used instead."""
+    out = []
+    for r in rows:
+        if r.get('dataset') not in mc.LLM or not r.get('ok'):
+            continue
+        sp = r.get('s_per_round') or []
+        rec = dict(dataset=r['dataset'], arm=r['arm'], gpu=r.get('gpu'), s_per_round=sp, source='fewer than 3 rounds',
+                   train_s=[], eval_s=[])
+        rj = os.path.join(r.get('run_dir') or '', 'rounds.jsonl')
+        if r.get('run_dir') and os.path.exists(rj):
+            ts = [json.loads(x).get('times_s', {}) for x in open(rj) if x.strip()]
+            rec.update(source='rounds.jsonl', train_s=[t.get('train') for t in ts], eval_s=[t.get('eval') for t in ts])
+        elif len(sp) >= 3:
+            tr = sum(sp[:-1]) / (len(sp) - 1)
+            rec.update(source='smoke.json s_per_round', train_s=[tr], eval_s=[sp[-1] - tr])
+        out.append(rec)
     return out
 
 
@@ -197,9 +248,21 @@ def _find(ds, setting, arm, tag, log_root):
     return None, None
 
 
-def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=None):
+def read_peak(out_dir, ds, arm):
+    """main.py's STAGE_C_PEAK_MEM record from <out_dir>/<ds>_<arm>.out (utils/mem.py), or None."""
+    sys.path.insert(0, REPO)
+    from utils.mem import parse_peak
+    p = os.path.join(out_dir or '', f'{ds}_{arm}.out')
+    return parse_peak(open(p, errors='replace').read()) if out_dir and os.path.exists(p) else None
+
+
+def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=None, out_dir=None):
     d, kind = _find(ds, setting, arm, tag, log_root)
     row = dict(dataset=ds, setting=setting, arm=arm, run_dir=d, ok=False)
+    pk = read_peak(out_dir, ds, arm)
+    if pk:
+        row.update(peak_gb=pk.get('peak_reserved_gb'), peak_alloc_gb=pk.get('peak_alloc_gb'),
+                   gpu_total_gb=pk.get('total_gb'), peak_gpu=pk.get('gpu'))
     if d is None:
         row['error'] = 'no run directory'
         return row
@@ -245,9 +308,12 @@ def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=N
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['plan', 'write', 'check', 'failed', 'merge'])
+    ap.add_argument('cmd', choices=['plan', 'write', 'check', 'failed', 'merge', 'costs'])
+    ap.add_argument('--smoke', help='costs: merged smoke.json (default <log-root>/stage_c_smoke_merged.json)')
     ap.add_argument('--only', help='ds:arm,ds:arm: only these runs (plan, check)')
     ap.add_argument('--write', help='failed: write the resubmit lines to this file')
+    ap.add_argument('--remeasure-memory', action='store_true',
+                    help='failed: also rerun the runs that passed without a logged peak memory (optional)')
     ap.add_argument('--out', help='merge: output file (default <log-root>/stage_c_smoke_merged.json)')
     ap.add_argument('--half', choices=['A', 'B'])
     ap.add_argument('--datasets')
@@ -266,7 +332,10 @@ def main(argv=None):
               f'{len(bad)} to resubmit')
         for k in bad:
             print(f'   {k[0]} {k[1]}: {st[k][1]}')
-        lines = resubmit_lines(st)
+        extra = unmeasured_memory(a.log_root) if a.remeasure_memory else set()
+        if extra:
+            print(f'== also rerun {len(extra)} passed run(s) without a logged peak memory (--remeasure-memory)')
+        lines = resubmit_lines(st, extra)
         if a.write:
             with open(a.write, 'w') as f:
                 f.write(''.join(x + '\n' for x in lines))
@@ -284,6 +353,16 @@ def main(argv=None):
             if not r.get('ok'):
                 print(f"   not ok: {r['dataset']} {r['arm']}: {r.get('error', '')}")
         return 0 if ok == len(rows) else 1
+    if a.cmd == 'costs':
+        src = a.smoke or os.path.join(a.log_root, 'stage_c_smoke_merged.json')
+        rows = json.load(open(src)) if os.path.exists(src) else merge(a.log_root)
+        print('| dataset | arm | GPU | s per round (smoke) | train s / round | test eval s | source |')
+        print('|---|---|---|---|---|---|---|')
+        for c in costs(rows):
+            f = lambda v: '/'.join('' if x is None else f'{x:.0f}' for x in v)
+            print(f"| {c['dataset']} | {c['arm']} | {c.get('gpu') or ''} | {f(c['s_per_round'])} | {f(c['train_s'])} | "
+                  f"{f(c['eval_s'])} | {c['source']} |")
+        return 0
     if a.cmd == 'plan':
         for ds, setting, arm, h in plan(a.half, dsl, only):
             print(ds, setting, arm, config_rel(ds, setting, arm))
@@ -303,7 +382,8 @@ def main(argv=None):
             f = line.split('\t')
             if len(f) >= 4:
                 walls[(f[0], f[1])] = float(f[3])
-    rows = [check_one(ds, s, arm, f'{a.tag}_{arm}', a.log_root, wall=walls.get((ds, arm)))
+    out_dir = os.path.dirname(os.path.abspath(a.exit)) if a.exit else None
+    rows = [check_one(ds, s, arm, f'{a.tag}_{arm}', a.log_root, wall=walls.get((ds, arm)), out_dir=out_dir)
             for ds, s, arm, _ in plan(a.half, dsl, only)]
     print('| dataset | arm | ok | rounds | metric | last | s per round (with eval) | note |')
     print('|---|---|---|---|---|---|---|---|')

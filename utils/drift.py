@@ -183,6 +183,9 @@ class DriftTracker(object):
                 hook(accelerator.unwrap_model(oracle), epoch)
         finally:
             self.rng_set(rng_after_client)
+        from utils.mem import release_accelerator, release_amp_wrapper   # CP-10d 0040
+        release_amp_wrapper(oracle)
+        release_accelerator(accelerator)
         del oracle, optimizer, base
 
     def add_client(self, client_id, tier, trained_layers, weight, c_epochs, o_epochs):

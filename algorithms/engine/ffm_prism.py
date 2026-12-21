@@ -75,6 +75,7 @@ from utils.prism import make_generator, allocate_client, successive_sampling_pi
 from utils.prism_log import RunLogger
 from utils.prism_eval import prism_eval
 from test import test_vit
+from utils.mem import on_copy
 
 from ..solver.local_solver import LocalUpdate
 from ..solver.global_aggregator import prism_average_lora, PrismServerState, PRISM_LAYER_RE
@@ -261,7 +262,11 @@ class LocalUpdateExactFreeze(LocalUpdate):
             if self.epoch_hook is not None:
                 self.epoch_hook(accelerator.unwrap_model(model), t_au)
         args.logger.info(f'Total local training loss is: {_np.mean(total_loss)}', main_process_only=True)
-        return accelerator.unwrap_model(model).state_dict(), _np.mean(total_loss), no_weight_lora
+        sd = accelerator.unwrap_model(model).state_dict()
+        from utils.mem import release_accelerator, release_amp_wrapper   # CP-10d 0040: AMP-wrapper cycle (class E)
+        release_amp_wrapper(model)
+        release_accelerator(accelerator)
+        return sd, _np.mean(total_loss), no_weight_lora
 
 
 def ffm_prism(args):
@@ -565,14 +570,14 @@ def ffm_prism(args):
         elif do_test and cfg['prism_eval_stats']:
             test_acc, test_stats = prism_eval(copy.deepcopy(net_glob), dataset_test, args, t)
         elif do_test:
-            test_acc, _ = test_vit(copy.deepcopy(net_glob), dataset_test, args, t)
+            test_acc, _ = on_copy(test_vit, net_glob, dataset_test, args, t)
         t_test = time.time() - t4
         val_acc = None
         if holdout_set is not None:   # same model, same round
             if cfg['prism_eval_stats']:
                 val_acc, val_stats = prism_eval(copy.deepcopy(net_glob), holdout_set, args, t)
             else:
-                val_acc, _ = test_vit(copy.deepcopy(net_glob), holdout_set, args, t)
+                val_acc, _ = on_copy(test_vit, net_glob, holdout_set, args, t)
         if cfg['prism_eval_isolate_rng']:
             torch.set_rng_state(rng_cpu)
             if rng_cuda is not None:

@@ -116,3 +116,27 @@ any planner or report. To free their disk space (deleted, not moved; seeds 0-9 a
 python scripts/stage_d/incomplete_runs.py log/            # lists them with sizes, writes log/stage_d_incomplete.txt
 python scripts/stage_d/incomplete_runs.py log/ --delete   # deletes exactly the listed folders (each re-checked)
 ```
+
+## Amendment 2026-12-21
+
+CP-10d 0040, written before any Stage D run (none has been submitted). Operational rules only: the method, arms, seeds,
+rounds, data, evaluation (test every round, full test set), endpoint and statistics above are unchanged. Recorded by
+`python scripts/stage_d/record_b4.py --amend 2026-12-21` (re-hash, docs/B4_RECORD.json 'amendments').
+
+1. **Measurements:** only the LATEST smoke attempt of each (dataset, arm) is used (`scripts/stage_c/smoke.py merge`,
+   or the highest job id when several per-job smoke.json files are passed).
+2. **Packing from measured memory** (Yasmeen, 2026-12-21): per-arm memory = 1.3 x the arm's peak reserved GPU memory
+   measured in that smoke attempt (main.py's STAGE_C_PEAK_MEM line, smoke.json peak_gb; largest over device models).
+   A job packs n = min(MAX_PACK, floor((GPU memory - 1 GB) / largest per-arm memory of its group)) runs, at least 1;
+   NI / Dolly-15k one per job; a group with an arm whose peak was not measured runs one per job.
+3. **Devices:** every LEDGAR group runs on the RTX PRO 6000 (a single LEDGAR run of the fedprism-family engines,
+   BERT with batch 128 x 512 tokens in fp16, had 43.6 GB allocated when it ran out of memory on a 44.4 GB L40S in smoke
+   job 6873370). Any other dataset with an arm whose per-arm memory exceeds the L40S's (GPU memory - 1 GB) is pinned to
+   the RTX PRO 6000 the same way, and make_submit.py prints it. Every (dataset, setting, seed) group still runs on ONE
+   device model, so every pair is on one device model; for a pinned dataset "about half each" does not hold.
+4. **Evaluation code:** ROUGE-L generation uses utils/eval_ext.greedy_generate, which produces the same tokens as
+   transformers' generate() (tested against it on CPU) without generate()'s integer prod, which cannot run on the RTX
+   PRO 6000 with torch 2.0.1+cu118 (smoke job 6873381). main.py checks the CUDA operations a run needs at start-up.
+
+Not adopted: a sparser NI / Dolly-15k test schedule (proposed in docs/STAGE_C.md "LLM evaluation cost"); Stage D
+evaluates every round as stated above unless a later dated amendment, made before any Stage D run, adopts it.

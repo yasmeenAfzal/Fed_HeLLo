@@ -54,6 +54,12 @@ if __name__ == '__main__':
         from utils.datasets_ext import cache_only_load as _cache_only_load
         _dpp.load_dataset = _cache_only_load
         print('[STAGE_C] offline: dataset loads read the HF cache (utils.datasets_ext.cache_only_load)', flush=True)
+    # CP-10d 0040: stop at once on a GPU whose CUDA stack cannot run what this run needs (utils/cuda_check.py), and
+    # print this process's peak GPU memory at exit (STAGE_C_PEAK_MEM line; scripts/stage_c/smoke.py, utils/mem.py).
+    from utils.cuda_check import startup_check as _cuda_startup_check
+    from utils.mem import report_peak_at_exit as _report_peak_at_exit
+    _cuda_startup_check(meta_args)
+    _report_peak_at_exit()
 
     # meta_args.device = torch.device('cuda:{}'.format(meta_args.gpu) if torch.cuda.is_available() and meta_args.gpu != -1 else 'cpu')
     ddp_kwargs = DistributedDataParallelKwargs(find_unused_parameters=True)

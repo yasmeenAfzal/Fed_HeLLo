@@ -41,7 +41,11 @@ def model(args, cfg):
 
 def evaluate(net, dataset, args, t, stats=False):
     from utils.eval_ext import evaluate_task
-    return evaluate_task(net, dataset, args, t, stats=stats)
+    from utils.mem import release_amp_wrapper
+    try:
+        return evaluate_task(net, dataset, args, t, stats=stats)
+    finally:   # CP-10d 0040: test.test_vit / test_ledgar (original) leave accelerate's AMP wrapper on the model
+        release_amp_wrapper(net)
 
 
 def fim(args, net, loader):

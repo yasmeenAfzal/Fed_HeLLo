@@ -15,6 +15,12 @@ CP-10d 0037 (Yasmeen, 2026-12-20): the record is PROVISIONAL until the pre-regis
   python scripts/stage_d/record_b4.py --finalize --full-pool b4_full_pool.json
 --finalize applies the rule as the report computed it (STANDS: fedhera_prismagg_m2; REVERTS: fedprism r16), stores
 the report's sha256 and sets status 'final'; it refuses a WITHHELD report and a record that is already final.
+
+CP-10d 0040: a dated amendment of docs/STAGE_D.md (operational rules only, made before any Stage D run) is recorded by
+  python scripts/stage_d/record_b4.py --amend 2026-12-21
+It requires a heading "## Amendment <date>" in docs/STAGE_D.md, re-hashes the two frozen files and appends
+{date, old and new sha256} to the record's 'amendments'; winner, status and every other field are unchanged (it works
+on a provisional or a final record). Commit docs/B4_RECORD.json afterwards.
 """
 import argparse
 import datetime
@@ -48,6 +54,29 @@ def freeze(out):
     json.dump(rec, open(out, 'w'), indent=1)
     open(out, 'a').write('\n')
     print(f'{out}: status provisional, full-pool rule and frozen hashes recorded')
+    return 0
+
+
+def amend(out, date):
+    import re
+    rec = json.load(open(out))
+    text = open(R.FROZEN['stage_d_frozen_sha256']).read()
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d', date or '') or f'## Amendment {date}' not in text:
+        print(f'!! docs/STAGE_D.md has no heading "## Amendment {date}"')
+        return 2
+    if any(a.get('date') == date for a in rec.get('amendments', [])):
+        print(f'!! amendment {date} is already recorded')
+        return 2
+    old = {k: rec.get(k) for k in R.FROZEN}
+    new = {k: R.sha256_of(f) for k, f in R.FROZEN.items()}
+    rec.setdefault('amendments', []).append({'date': date, 'old': old, 'new': new,
+                                             'recorded': datetime.datetime.now().astimezone().isoformat(
+                                                 timespec='seconds')})
+    rec.update(new)
+    json.dump(rec, open(out, 'w'), indent=1)
+    open(out, 'a').write('\n')
+    print(f'{out}: amendment {date} recorded (status {rec.get("status")}); frozen hashes ' +
+          ', '.join(f'{k} {v[:12]}' for k, v in new.items()))
     return 0
 
 
@@ -96,7 +125,10 @@ def main(argv=None):
     ap.add_argument('--freeze', action='store_true')
     ap.add_argument('--finalize', action='store_true')
     ap.add_argument('--full-pool', help='with --finalize: the JSON of prism_r_report.py --b4-full-pool --json')
+    ap.add_argument('--amend', metavar='YYYY-MM-DD', help='record the dated amendment of docs/STAGE_D.md (CP-10d 0040)')
     a = ap.parse_args(argv)
+    if a.amend:
+        return amend(a.out, a.amend)
     if a.freeze:
         return freeze(a.out)
     if a.finalize:

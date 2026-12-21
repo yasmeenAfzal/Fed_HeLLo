@@ -74,23 +74,27 @@ def test_planner_devices_times_hours():
         assert len(g) == 1                          # one device model per (dataset, setting, seed) group
         per_ds[ds][next(iter(g))] += 1
     for ds, c in per_ds.items():
-        assert abs(c['L40S'] - c['RTX6000']) <= 1, (ds, c)
+        if ds in P.PIN_GPU:                         # CP-10d 0040: LEDGAR on the RTX PRO 6000 only
+            assert set(c) == {P.PIN_GPU[ds]}, (ds, c)
+        else:
+            assert abs(c['L40S'] - c['RTX6000']) <= 1, (ds, c)
     for j in jobs:
-        assert len(j['runs']) <= (R.PACK_LLM if j['dataset'] in R.mc.LLM else 2)
+        # CP-10d 0040: no measured peak memory -> one run per job
+        assert len(j['runs']) <= (R.PACK_LLM if j['dataset'] in R.mc.LLM else 1)
         assert j['expected_h'] == pytest.approx(j['rounds'] * 10.0 / 3600)
         # CP-10d 0037: max(4 h, 2 x measured), capped at 7 days
         assert j['limit_h'] == pytest.approx(min(168.0, max(4.0, 2 * j['expected_h']))) and not j['capped']
     # a slow arm: 500 rounds x 100 s x 2 = 27.8 h -> 1-03:47:00
     meas = _meas_all(10.0)
-    key = ('ledgar/pat10_roc631', 'fedra', 'L40S')
+    key = ('ledgar/pat10_roc631', 'fedra', 'RTX6000')
     meas[key] = (100.0, 'test input')
     j = [x for x in P.build('fedprism_r32', meas) if x['setting_key'] == key[0] and 'fedra' in x['arms']
-         and x['gpu'] == 'L40S'][0]
+         and x['gpu'] == 'RTX6000'][0]
     assert j['time'] == '1-03:47:00' and j['limit_h'] == pytest.approx(2 * 500 * 100 / 3600)
     # a job that would need more than 7 days is capped at 7 days and flagged
     meas[key] = (2000.0, 'test input')
     j = [x for x in P.build('fedprism_r32', meas) if x['setting_key'] == key[0] and 'fedra' in x['arms']
-         and x['gpu'] == 'L40S'][0]
+         and x['gpu'] == 'RTX6000'][0]
     assert j['limit_h'] == 168.0 and j['time'] == '7-00:00:00' and j['capped']
     assert P.hms(8.0) == '08:00:00' and P.hms(24.0) == '1-00:00:00' and P.hms(4.0) == '04:00:00'
     lines = []
@@ -311,7 +315,7 @@ def test_make_submit(tmp_path):
     smoke = _smoke_file(tmp_path, s=12.0)
     p = run('--smoke', smoke)
     assert p.returncode == 0, p.stdout
-    jobs = P.build('fedhera_prismagg_m2', P.measurements([smoke]), allow_proxy=True)
+    jobs = P.build('fedhera_prismagg_m2', P.measurements([smoke]), allow_proxy=True, pk=P.peaks([smoke]))
     lines = (out / 'submit_all.sh').read_text().splitlines()
     assert len(lines) == len(jobs) and all(x.startswith('bash scripts/stage_d/submit_job.sh ') for x in lines)
     assert f'jobs: {len(jobs)} ' in p.stdout
@@ -330,8 +334,10 @@ def test_make_submit(tmp_path):
             order.append(j['dataset'])
     assert len(order) == len(set(order)) == 5                       # one block of lines per dataset
     assert [tot[d] for d in order] == sorted(tot[d] for d in order)  # cheapest datasets first
-    c = Counter(x.split()[2] for x in lines)
-    assert abs(c['L40S'] - c['RTX6000']) / len(lines) < 0.1
+    c = Counter(x.split()[2] for x, j in zip(lines, jobs) if j['dataset'] not in P.PIN_GPU)
+    assert abs(c['L40S'] - c['RTX6000']) / sum(c.values()) < 0.1
+    assert {x.split()[2] for x, j in zip(lines, jobs) if j['dataset'] == 'ledgar'} == {'RTX6000'}   # CP-10d 0040
+    assert 'memory packing (1.3 x measured peak' in p.stdout
     # waves under a per-user submit limit: same lines, same order, old files replaced
     p = run('--smoke', smoke, '--max-submit', '100')
     assert p.returncode == 0, p.stdout

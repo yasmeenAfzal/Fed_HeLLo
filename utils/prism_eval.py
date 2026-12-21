@@ -41,4 +41,7 @@ def prism_eval(model, dataset, args, t, batch_size=None):
         seen[predictions.cpu().long().clamp(0, 1023)] = True
     acc = metric.compute()['accuracy']
     args.logger.info({'accuracy': acc}, main_process_only=True)
+    from utils.mem import release_accelerator, release_amp_wrapper   # CP-10d 0040: AMP-wrapper cycle (utils/mem.py)
+    release_amp_wrapper(model)
+    release_accelerator(accelerator)
     return acc, {'n_classes_pred': int(seen.sum()), 'entropy': ent_sum / max(n, 1), 'logit_norm': norm_sum / max(n, 1)}

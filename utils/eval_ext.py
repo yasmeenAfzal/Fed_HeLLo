@@ -53,6 +53,68 @@ def rouge_l_mean(preds, refs):
     return float(np.mean([rouge_l(p, r) for p, r in zip(preds, refs)])) if preds else 0.0
 
 
+def eos_ids_of(model):
+    e = getattr(getattr(model, 'generation_config', None), 'eos_token_id', None)
+    if e is None:
+        e = getattr(model.config, 'eos_token_id', None)
+    return [] if e is None else ([int(e)] if isinstance(e, int) else [int(x) for x in e])
+
+
+def _all_emitted(gen, eos):
+    """True when every row of gen (generated tokens) contains one of the eos ids. Only comparison and max / min
+    reductions (precompiled kernels; no jiterator)."""
+    if gen.shape[1] == 0 or not eos:
+        return False
+    hit = torch.zeros(gen.shape[0], dtype=torch.uint8, device=gen.device)
+    for e in eos:
+        hit = torch.maximum(hit, (gen == e).to(torch.uint8).amax(dim=1))
+    return bool(hit.amin().item() == 1)
+
+
+def cut_at_eos(rows, eos):
+    """Each row (list of token ids) up to, not including, its first eos id."""
+    out = []
+    for r in rows:
+        k = next((j for j, x in enumerate(r) if x in eos), len(r))
+        out.append(r[:k])
+    return out
+
+
+def greedy_generate(model, enc, pad_token_id, max_new_tokens=GEN_MAX_NEW_TOKENS):
+    """Greedy decoding with transformers' own generate(), the same tokens as generate(...) with the model's eos, but
+    without the eos bookkeeping of transformers 4.31's greedy_search, whose integer prod
+    (`next_tokens.tile(..).ne(eos).prod(dim=0)`) is a jiterator kernel that torch 2.0.1+cu118 cannot compile for the
+    RTX PRO 6000 (sm_120: "nvrtc: invalid value for --gpu-architecture"). CP-10d 0040.
+    How: the call gets a generation config equal to the one generate() would use (built from the model config when
+    the model's is, as generate() does) with eos_token_id None, passed explicitly (so generate() does not rebuild it)
+    and also set as model.generation_config for the call (greedy_search falls back to it), restored after. A stopping
+    criterion ends the batch once every row has emitted an eos id (only ==, max and min reductions), and each row is
+    cut at its first eos. Stock generate() pads a finished row while others continue; here it keeps generating, but
+    greedy rows are independent (attention mask), so no row's tokens before its eos change.
+    Returns the generated token ids per row (lists), from the first eos on removed."""
+    import copy as _copy
+    from transformers import GenerationConfig, StoppingCriteria, StoppingCriteriaList
+    eos = eos_ids_of(model)
+    start = enc['input_ids'].shape[1]
+
+    class AllEmitted(StoppingCriteria):
+        def __call__(self, input_ids, scores, **kw):
+            return _all_emitted(input_ids[:, start:], eos)
+    saved = model.generation_config
+    cfg = (GenerationConfig.from_model_config(model.config) if getattr(saved, '_from_model_config', False)
+           else _copy.deepcopy(saved))
+    cfg.eos_token_id = None
+    cfg._from_model_config = False
+    model.generation_config = cfg
+    try:
+        out = model.generate(**enc, generation_config=cfg, do_sample=False, num_beams=1,
+                             max_new_tokens=max_new_tokens, pad_token_id=pad_token_id,
+                             stopping_criteria=StoppingCriteriaList([AllEmitted()]))
+    finally:
+        model.generation_config = saved
+    return cut_at_eos(out[:, start:].tolist(), set(eos))
+
+
 def _llm_eval(model, dataset, args, t):
     from accelerate import Accelerator
     from torch.utils.data import DataLoader
@@ -74,9 +136,8 @@ def _llm_eval(model, dataset, args, t):
         enc = tok(prompts[i:i + gb], return_tensors='pt', padding=True, truncation=True, max_length=512)
         enc = {k: v.to(dev) for k, v in enc.items() if k in ('input_ids', 'attention_mask')}
         with torch.no_grad():
-            out = acc.unwrap_model(model).generate(**enc, do_sample=False, num_beams=1,
-                                                   max_new_tokens=GEN_MAX_NEW_TOKENS, pad_token_id=tok.pad_token_id)
-        preds += tok.batch_decode(out[:, enc['input_ids'].shape[1]:], skip_special_tokens=True)
+            rows = greedy_generate(acc.unwrap_model(model), enc, tok.pad_token_id)
+        preds += tok.batch_decode(rows, skip_special_tokens=True)
         refs += references[i:i + gb]
     tok.truncation_side = side
     gen = rouge_l_mean(preds, refs)
@@ -91,7 +152,9 @@ def _llm_eval(model, dataset, args, t):
         lab[lab == -100] = tok.pad_token_id
         tf.append(rouge_l_mean(tok.batch_decode(pr, skip_special_tokens=True),
                                tok.batch_decode(lab, skip_special_tokens=True)))
-    model = acc.unwrap_model(model)
+    from utils.mem import release_accelerator, release_amp_wrapper   # CP-10d 0040: AMP-wrapper cycle (utils/mem.py)
+    release_amp_wrapper(model)
+    release_accelerator(acc)
     args.logger.info({'rougeL_gen': gen, 'rougeL_tf': float(np.mean(tf))}, main_process_only=True)
     return gen, {'rougeL_tf': float(np.mean(tf)), 'n_eval': len(preds)}
 

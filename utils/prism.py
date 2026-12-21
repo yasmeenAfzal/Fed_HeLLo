@@ -22,7 +22,7 @@ import torch
 
 __all__ = [
     'make_generator', 'as_f64', 'ema', 'ScoreEMA', 'water_fill', 'systematic_pps', 'allocate_client',
-    'successive_sampling_pi', 'blend_weights', 'pooled_dispersion', 'tier_dispersion', 'bias_observation',
+    'successive_sampling_pi', 'successive_sampling_pi_grouped', 'blend_weights', 'pooled_dispersion', 'tier_dispersion', 'bias_observation',
     'lambda_star', 'kalman_update', 'PrismLayerState', 'MODES', 's2j_factor', 'GATED',
 ]
 
@@ -164,13 +164,51 @@ def allocate_client(scores, c: int, eps: float, gen: np.random.Generator) -> Tup
     return pi, systematic_pps(pi, int(c), gen)
 
 
+GROUPED_DP_MAX_STATES = 2_000_000
+
+
+def successive_sampling_pi_grouped(q, c: int) -> np.ndarray:
+    """The same exact inclusion probabilities as the bitmask DP, for any l, when q takes few distinct values (CP-10d
+    0040): units with equal q are exchangeable, so the draw is a Markov chain on the COUNTS already drawn from each
+    group of equal q. From counts n, the next unit comes from group g with probability (N_g - n_g) q_g / (1 - sum_h n_h
+    q_h) (successive sampling, as numpy draws), and pi_g = E[n_g after c draws] / N_g. Fed-HeLLo's 24-layer LLM
+    layer_prob has 3 distinct values (1/18, 1/27, 1/54): at most 25^3 states."""
+    q = _np64(q, 'q')
+    l = q.shape[0]
+    if c >= l:
+        return np.ones(l)
+    vals, inv = np.unique(q, return_inverse=True)
+    N = np.bincount(inv, minlength=vals.shape[0])
+    if int(np.prod(np.minimum(N, c) + 1, dtype=np.float64)) > GROUPED_DP_MAX_STATES:
+        raise ValueError(f'grouped successive-sampling DP: {vals.shape[0]} distinct q values give too many states')
+    level = {tuple([0] * vals.shape[0]): 1.0}
+    for _ in range(int(c)):
+        nxt = {}
+        for n, p in level.items():
+            rem = 1.0 - float(np.dot(n, vals))
+            for g in range(vals.shape[0]):
+                if n[g] < N[g] and vals[g] > 0:
+                    m = n[:g] + (n[g] + 1,) + n[g + 1:]
+                    nxt[m] = nxt.get(m, 0.0) + p * (N[g] - n[g]) * vals[g] / rem
+        level = nxt
+    expect = np.zeros(vals.shape[0])
+    for n, p in level.items():
+        expect += p * np.asarray(n, dtype=np.float64)
+    return (expect / np.maximum(N, 1))[inv]
+
+
 def successive_sampling_pi(q, c: int) -> np.ndarray:
     """Exact first-order inclusion probabilities of ``np.random.choice(l, c, replace=False, p=q)`` (successive
-    sampling, used by Fed-HeLLo's GD-HLA allocation), by DP over bitmasks; l <= 20 (CP-4)."""
+    sampling, used by Fed-HeLLo's GD-HLA allocation), by DP over bitmasks for l <= 20 (CP-4; CIFAR-100 / LEDGAR /
+    DomainNet-121, 12 layers, unchanged), and over the counts of equal-q groups above that (CP-10d 0040: the 24-layer
+    LLMs; successive_sampling_pi_grouped)."""
     q = _np64(q, 'q')
     l = q.shape[0]
     if l > 20:
-        raise ValueError('bitmask DP supports l <= 20')
+        try:
+            return successive_sampling_pi_grouped(q, c)
+        except ValueError as e:
+            raise ValueError(f'bitmask DP supports l <= 20 and the grouped DP does not apply: {e}') from e
     if c >= l:
         return np.ones(l)
     n = 1 << l

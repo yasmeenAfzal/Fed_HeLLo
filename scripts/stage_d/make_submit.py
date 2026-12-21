@@ -90,6 +90,31 @@ def report(jobs, out=print):
                                                                                    for j in jobs) else ''))
 
 
+def memory_report(jobs, pk, out=print):
+    """CP-10d 0040: per dataset, the device pin, the measured peaks (latest smoke attempt) and the packs chosen."""
+    mem = P.gpu_mem_gb()
+    out(f'\nmemory packing ({P.PACK_MEM_FACTOR} x measured peak reserved GB; usable = GPU GB - {P.CONTEXT_GB}: '
+        + ', '.join(f'{g} {mem[g] - P.CONTEXT_GB:.1f} GB' for g in P.GPUS) + ')')
+    out('| dataset | devices | measured peak GB (min-max over arms; arms measured) | runs per job (jobs) |')
+    out('|---|---|---|---|')
+    for ds in sorted({j['dataset'] for j in jobs}):
+        dj = [j for j in jobs if j['dataset'] == ds]
+        arms = sorted({a for j in dj for a in j['arms']})
+        got = [pk[(ds, a)] for a in arms if (ds, a) in pk]
+        packs = defaultdict(int)
+        for j in dj:
+            packs[(j['gpu'], len(j['arms']))] += 1
+        out(f"| {ds} | {'/'.join(sorted({j['gpu'] for j in dj}))}{' (pinned)' if dj[0].get('pinned') else ''} | "
+            f"{(f'{min(got):.1f}-{max(got):.1f}' if got else '-')} ({len(got)}/{len(arms)}) | "
+            + ', '.join(f'{g} x{n}: {c}' for (g, n), c in sorted(packs.items())) + ' |')
+    for ds, arm in (('ledgar', None), ('cifar100', 'fedplora')):
+        sel = sorted((a, g) for (d, a), g in pk.items() if d == ds and (arm is None or a == arm))
+        if sel:
+            out(f'  {ds}{" " + arm if arm else ""}: measured peak ' + ', '.join(f'{a} {g:.1f} GB' for a, g in sel))
+        else:
+            out(f'  {ds}{" " + arm if arm else ""}: no measured peak yet (runs alone)')
+
+
 def files_for(jobs, max_submit=None):
     lines = [line_of(i, j) for i, j in enumerate(jobs)]
     if not max_submit or max_submit >= len(lines):
@@ -110,8 +135,10 @@ def main(argv=None):
         print(f'!! {why}')
         return 3
     smoke = [f for pat in a.smoke for f in glob.glob(pat)]
-    jobs = P.build(rec['winner'], P.measurements(smoke, a.runs), allow_proxy=not a.no_proxy)
+    pk = P.peaks(smoke)
+    jobs = P.build(rec['winner'], P.measurements(smoke, a.runs), allow_proxy=not a.no_proxy, pk=pk)
     report(jobs)
+    memory_report(jobs, pk)
     un = [j for j in jobs if j['limit_h'] is None]
     if un:
         ex = sorted({(j['setting_key'], a_) for j in un for a_, s in zip(j['arms'], j['s_round']) if s is None})

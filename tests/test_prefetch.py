@@ -166,12 +166,16 @@ def test_failed_resubmit_and_merge(tmp_path):
     assert 'check failed' in st[next(iter(fail_check))][1] and st[next(iter(never))][1] == 'never run'
     lines = SM.resubmit_lines(st)
     half = {(ds, a): h for ds, _, a, h in runs}
-    assert 1 <= len(lines) <= 2 and all(x.startswith('bash scripts/stage_c/submit_smoke_half.sh ') for x in lines)
+    # CP-10d 0040: non-LLM runs one line per half (16 h); each LLM dataset its own line per half (24 h); 1 per GPU
+    assert 1 <= len(lines) <= 6 and all(x.startswith('bash scripts/stage_c/submit_smoke_half.sh ') for x in lines)
     listed = set()
     for x in lines:
         f = x.split()
-        h, gpu, t, only = f[2], f[3], f[4], f[5]
-        assert t == '16:00:00' and gpu == {'A': 'L40S', 'B': 'RTX6000'}[h]
+        h, gpu, t, only, pack = f[2], f[3], f[4], f[5], f[6]
+        dss = {q.split(':')[0] for q in only.split(',')}
+        llm = dss & {'natural_instruction', 'dolly15k'}
+        assert (len(dss) == 1 and t == '24:00:00') if llm else t == '16:00:00'
+        assert gpu == {'A': 'L40S', 'B': 'RTX6000'}[h] and pack == '1'
         pairs = {tuple(p.split(':')) for p in only.split(',')}
         assert all(half[p] == h for p in pairs)                        # each run keeps its half, so its GPU model
         assert SM.parse_only(only) == pairs

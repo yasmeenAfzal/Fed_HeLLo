@@ -52,6 +52,7 @@ from utils.prism_log import RunLogger, partition_sha256
 from utils.prism_eval import prism_eval
 from utils import fedhera_port as fh
 from test import test_vit
+from utils.mem import on_copy
 from .ffm_fedavg_depthffm_fim import vit_collate_fn
 from .ffm_prism import _cfg, _args_dict, _load_partition_with_holdout, LocalUpdateExactFreeze, VAL_HOLDOUT_SEED
 from .ffm_fedhera import lora_modules
@@ -396,12 +397,12 @@ def ffm_rankhet(args):
         elif do_test and cfg['prism_eval_stats']:
             test_acc, test_stats = prism_eval(copy.deepcopy(net), dataset_test, args, t)
         elif do_test:
-            test_acc, _ = test_vit(copy.deepcopy(net), dataset_test, args, t)
+            test_acc, _ = on_copy(test_vit, net, dataset_test, args, t)
         if holdout_set is not None:
             if cfg['prism_eval_stats']:
                 val_acc, val_stats = prism_eval(copy.deepcopy(net), holdout_set, args, t)
             else:
-                val_acc, _ = test_vit(copy.deepcopy(net), holdout_set, args, t)
+                val_acc, _ = on_copy(test_vit, net, holdout_set, args, t)
         if cfg['prism_eval_isolate_rng']:
             torch.set_rng_state(rng_cpu)
             if rng_cuda is not None:
