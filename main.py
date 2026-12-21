@@ -46,6 +46,14 @@ if __name__ == '__main__':
     config_path = os.path.join('config/', meta_args.config_name)
     config = Config.fromfile(config_path)
     meta_args = merge_config(config, meta_args)
+    if os.environ.get('HF_DATASETS_OFFLINE', '').upper() in ('1', 'ON', 'YES', 'TRUE') and not os.environ.get('STAGE_C_LOCAL'):
+        # CP-10d 0038 (offline jobs only; the original loader is not touched): its load_dataset name reads the HF cache
+        # through utils.datasets_ext.cache_only_load, which also finds the copies datasets 2.18's offline lookup misses
+        # (cifar100's only config is 'cifar100'); same arrow files and fingerprints as the online load.
+        import utils.data_pre_process as _dpp
+        from utils.datasets_ext import cache_only_load as _cache_only_load
+        _dpp.load_dataset = _cache_only_load
+        print('[STAGE_C] offline: dataset loads read the HF cache (utils.datasets_ext.cache_only_load)', flush=True)
 
     # meta_args.device = torch.device('cuda:{}'.format(meta_args.gpu) if torch.cuda.is_available() and meta_args.gpu != -1 else 'cpu')
     ddp_kwargs = DistributedDataParallelKwargs(find_unused_parameters=True)

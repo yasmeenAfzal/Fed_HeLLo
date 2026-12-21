@@ -27,7 +27,8 @@ Each call is fetched exactly as the code makes it (same path, config name, split
 fetched from GitHub at the pinned commit and checked by sha256 (scripts/data/prepare_stage_c.py). DomainNet-121
 (TNILab/DomainNet_FL) is parquet with the images inside: no manual download step.
 
-For each item: an offline load (a separate process with the three offline variables, as in the jobs) decides cached /
+For each item: an offline load (a separate process with the three offline variables, as in the jobs, datasets through
+the jobs' own loader utils.datasets_ext.cache_only_load) decides cached /
 missing; the missing items' sizes (from the hub's file list; GitHub's Content-Length for Dolly) and their total are
 printed BEFORE anything is downloaded; each missing item is then loaded online (which fills the cache), and every item
 is loaded again offline: "PREFETCH PASS <item>" or "PREFETCH FAIL <item>: <error>". Exit 0 only if all pass.
@@ -313,7 +314,10 @@ def load_item(it):
         d = load_dataset(*it['spec']['args'], **it['spec']['kwargs'])
         return f'{len(d)} rows'
     if t == 'dataset':
-        from datasets import load_dataset
+        if os.environ.get('HF_DATASETS_OFFLINE'):     # the verify: the jobs' own cache-only loader
+            from utils.datasets_ext import cache_only_load as load_dataset
+        else:
+            from datasets import load_dataset
         d = load_dataset(*it['spec']['args'], **it['spec']['kwargs'])
         return ', '.join(f'{k} {len(v)}' for k, v in d.items()) if hasattr(d, 'items') else f'{len(d)} rows'
     import torch

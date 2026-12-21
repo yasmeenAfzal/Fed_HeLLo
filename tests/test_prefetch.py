@@ -222,3 +222,97 @@ def test_smoke_submit_scripts():
     assert p.returncode == 2 and 'usage' in p.stdout
     sh = open(os.path.join(REPO, 'scripts/stage_c/submit_smoke_half.sh')).read()
     assert sh.index('prefetch.py') < sh.index('submit_gpu.sh')         # refuses before anything is submitted
+
+
+# ------------------------------------------------------------------ datasets 2.18 offline-lookup bugs (CP-10d 0038b)
+HUB_CODE = textwrap.dedent('''
+    import json, sys
+    sys.path.insert(0, REPO)
+    import datasets
+    from datasets import ClassLabel, Dataset, Features, Image, Value
+    from datasets.data_files import DataFilesDict
+    from datasets.load import configure_builder_class
+    from datasets.packaged_modules.parquet.parquet import Parquet, ParquetConfig
+    cache = sys.argv[1]
+    feat = Features({'image': Image(), 'label': ClassLabel(names=['barn', 'zigzag', 'cat']), 'domain': Value('string')})
+    from PIL import Image as PI
+    import numpy as np
+    files = {}
+    for sp, n in (('train', 12), ('test', 4)):
+        ims = [PI.fromarray((np.ones((4, 4, 3)) * i).astype('uint8')) for i in range(n)]
+        p = f'{cache}/../src_{sp}.parquet'
+        Dataset.from_dict({'image': ims, 'label': [i % 3 for i in range(n)], 'domain': [f'd{i % 2}' for i in range(n)]},
+                          features=feat).to_parquet(p)
+        files[sp] = p
+    out = {}
+    # what load_dataset(<hub repo>) builds online: a Parquet builder with the README's config, the repo id, the
+    # repo name as dataset name and the commit as hash (datasets.load.HubDatasetModuleFactoryWithoutScript)
+    for repo, cfg in (('TNILab/DomainNet_FL', 'default'), ('cifar100', 'cifar100')):
+        conf = ParquetConfig(name=cfg, data_files=DataFilesDict.from_patterns({k: [v] for k, v in files.items()}))
+        cls = configure_builder_class(Parquet, builder_configs=[conf], default_config_name=cfg,
+                                      dataset_name=repo.split('/')[-1])
+        b = cls(cache_dir=cache, dataset_name=repo.split('/')[-1], repo_id=repo, hash='5e1f0c2a')
+        b.download_and_prepare()
+        d = b.as_dataset()
+        out[repo] = {'dir': b.cache_dir, 'splits': {k: [len(v), v._fingerprint, v[0]['label'], v[-1]['domain']]
+                                                    for k, v in d.items()}}
+    print(json.dumps(out))
+''')
+
+LOAD_CODE = textwrap.dedent('''
+    import json, sys
+    sys.path.insert(0, REPO)
+    import datasets
+    from utils.datasets_ext import cache_only_load, NotInCache
+    res = {}
+    for repo in ('TNILab/DomainNet_FL', 'cifar100'):
+        try:
+            datasets.load_dataset(repo)
+            res[repo + ' datasets'] = 'loaded'
+        except Exception as e:
+            res[repo + ' datasets'] = type(e).__name__ + ': ' + str(e)
+        d = cache_only_load(repo, keep_in_memory=True)
+        res[repo] = {k: [len(v), v._fingerprint, v[0]['label'], v[-1]['domain']] for k, v in d.items()}
+        t = cache_only_load(repo, split='test')
+        res[repo + ' test'] = [len(t), t._fingerprint, t.features['label'].names, t[0]['image'].size]
+    try:
+        cache_only_load('TNILab/Natural_Instruction_FL')
+    except NotInCache as e:
+        res['missing'] = str(e)
+    print(json.dumps(res))
+''')
+
+
+def test_cache_only_load_finds_what_datasets_offline_misses(tmp_path):
+    """Both failures of the prefetch verify, reproduced with datasets 2.18's own builders, and the copies loaded
+    with the same rows, features and fingerprints as the online load."""
+    cache = tmp_path / 'hf' / 'datasets'
+    cache.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if k not in PF.OFFLINE}
+    env.pop('STAGE_C_LOCAL', None)
+    env['HF_HOME'] = str(tmp_path / 'hf')
+    p = subprocess.run([PY, '-c', f'REPO = {REPO!r}\n' + HUB_CODE, str(cache)], env=env, capture_output=True,
+                       text=True, timeout=600)
+    assert p.returncode == 0, p.stderr[-3000:]
+    built = json.loads(p.stdout.strip().splitlines()[-1])
+    assert built['TNILab/DomainNet_FL']['dir'].endswith('TNILab___domain_net_fl/default/0.0.0/5e1f0c2a')
+    assert built['cifar100']['dir'].endswith('cifar100/cifar100/0.0.0/5e1f0c2a')
+    env.update(PF.OFFLINE)
+    p = subprocess.run([PY, '-c', f'REPO = {REPO!r}\n' + LOAD_CODE], env=env, capture_output=True, text=True,
+                       timeout=600)
+    assert p.returncode == 0, p.stderr[-3000:]
+    r = json.loads(p.stdout.strip().splitlines()[-1])
+    # the two errors of the prefetch verify on Aoraki
+    assert "Couldn't reach the Hugging Face Hub for dataset 'TNILab/DomainNet_FL'" in r['TNILab/DomainNet_FL datasets']
+    assert "Available configs in the cache: ['cifar100']" in r['cifar100 datasets']
+    for repo in ('TNILab/DomainNet_FL', 'cifar100'):
+        assert r[repo] == built[repo]['splits']                        # rows, labels and fingerprints as online
+        n, fp, names, size = r[repo + ' test']
+        assert [n, fp] == built[repo]['splits']['test'][:2] and names == ['barn', 'zigzag', 'cat'] and size == [4, 4]
+    assert 'scripts/stage_c/prefetch.py' in r['missing']
+
+
+def test_main_routes_the_original_loader_through_the_cache_only_offline():
+    src = open(os.path.join(REPO, 'main.py')).read()
+    i = src.index("if os.environ.get('HF_DATASETS_OFFLINE'")
+    assert '_dpp.load_dataset = _cache_only_load' in src[i:i + 900] and "STAGE_C_LOCAL" in src[i:i + 200]

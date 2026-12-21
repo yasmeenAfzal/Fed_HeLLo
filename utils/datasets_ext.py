@@ -67,20 +67,92 @@ class NotInCache(RuntimeError):
     """A Stage C dataset is not in the HF cache (compute jobs never download)."""
 
 
+def _cached_builder_dirs(name, cache_dir=None):
+    """[(config_id, version, hash, path)] of the prepared copies of hub dataset `name` in the datasets cache, in the
+    layout datasets 2.18 writes when it downloads (builder._relative_data_dir): <namespace>___<snake_case(name)>/
+    <config>/<version>/<hash>/dataset_info.json; the un-snake-cased folder name is accepted too."""
+    import glob
+    from datasets import config as dcfg
+    from datasets.naming import camelcase_to_snakecase
+    root = os.path.expanduser(str(cache_dir or dcfg.HF_DATASETS_CACHE))
+    ns, base = name.split('/', 1) if '/' in name else (None, name)
+    folders = []
+    for b in (camelcase_to_snakecase(base), base):
+        f = os.path.join(root, f'{ns}___{b}' if ns else b)
+        if f not in folders:
+            folders.append(f)
+    out = []
+    for f in folders:
+        for info in glob.glob(os.path.join(glob.escape(f), '*', '*', '*', 'dataset_info.json')):
+            d = os.path.dirname(info)
+            h, v, c = d.split(os.sep)[-1], d.split(os.sep)[-2], d.split(os.sep)[-3]
+            out.append((c, v, h, d))
+    return out, folders
+
+
+def _load_prepared(name, config_name=None, split=None, keep_in_memory=None, cache_dir=None):
+    """Load a hub dataset that datasets has already downloaded and prepared, from its cache folder, with datasets' own
+    Cache builder at that folder's exact config / version / hash (CP-10d 0038). Needed because the offline path of
+    datasets 2.18 cannot find two kinds of copies that its online path writes (both reproduced in
+    tests/test_prefetch.py with datasets' own Parquet builder):
+      * a repo whose name is not snake_case (TNILab/DomainNet_FL, TNILab/Natural_Instruction_FL): online it writes
+        TNILab___domain_net_fl/, offline it looks for TNILab___DomainNet_FL/ -> "Couldn't reach the Hugging Face Hub";
+      * a load without a config name of a repo whose only config is not 'default' (cifar100: config 'cifar100'):
+        offline it looks for config 'default' -> "Available configs in the cache: ['cifar100']".
+    The arrow files, the dataset info and the fingerprint are those of the online load. With several copies, the most
+    recently written one of the requested config (or, without a config name, of the only config, else 'default')."""
+    from datasets.packaged_modules.cache.cache import Cache
+    from datasets.naming import camelcase_to_snakecase
+    found, folders = _cached_builder_dirs(name, cache_dir)
+    configs = sorted({c for c, _, _, _ in found})
+    if config_name is not None:
+        pick = config_name
+    elif len(configs) == 1:
+        pick = configs[0]
+    else:
+        pick = 'default' if 'default' in configs else None
+    cands = [x for x in found if x[0] == pick]
+    if not cands:
+        raise FileNotFoundError(f'no prepared copy of {name} (config {config_name or "?"}) under {folders}; '
+                                f'configs in the cache: {configs}')
+    c, v, h, d = max(cands, key=lambda x: os.path.getmtime(x[3]))
+    builder = Cache(cache_dir=os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(d)))),
+                    dataset_name=camelcase_to_snakecase(name.split('/')[-1]), repo_id=name, config_name=c,
+                    version=v, hash=h)
+    if os.path.normpath(builder.cache_dir) != os.path.normpath(d):
+        raise FileNotFoundError(f'cache layout of {name} not understood: {builder.cache_dir} != {d}')
+    return builder.as_dataset(split=split, in_memory=bool(keep_in_memory))
+
+
 def cache_only_load(name, *a, **k):
     """datasets.load_dataset from the HF cache only (CP-10d 0038): datasets' offline switch is on for the call,
-    whatever the environment, so a job never tries the network; a missing item raises NotInCache naming
-    scripts/stage_c/prefetch.py."""
+    whatever the environment, so a job never tries the network. If datasets' own offline lookup misses a copy that is
+    there (_load_prepared: datasets 2.18 offline-path bugs), that copy is loaded; a missing item raises NotInCache
+    naming scripts/stage_c/prefetch.py."""
     import datasets
     from datasets import config as dcfg
     prev = dcfg.HF_DATASETS_OFFLINE
     dcfg.HF_DATASETS_OFFLINE = True
     try:
-        return datasets.load_dataset(name, *a, **k)
-    except (ConnectionError, FileNotFoundError) as e:
+        try:
+            return datasets.load_dataset(name, *a, **k)
+        except (ConnectionError, FileNotFoundError, ValueError) as e:
+            first = e
+        if name in ('json', 'parquet', 'csv', 'text', 'arrow', 'imagefolder') or os.path.exists(name):
+            err = first                      # local files: nothing else to look for
+        else:
+            cfg = a[0] if a else k.get('name')
+            extra = set(k) - {'name', 'split', 'keep_in_memory', 'cache_dir'}
+            if len(a) > 1 or extra:
+                err = first                  # data_files / revision / ... : only datasets' own lookup applies
+            else:
+                try:
+                    return _load_prepared(name, cfg, k.get('split'), k.get('keep_in_memory'), k.get('cache_dir'))
+                except (FileNotFoundError, ValueError) as e2:
+                    err = e2
         call = ', '.join([repr(name)] + [repr(x) for x in a] + [f'{kk}={v!r}' for kk, v in k.items()])
         raise NotInCache(f'load_dataset({call}) is not in the HF cache (HF_HOME={os.environ.get("HF_HOME")}): '
-                         f'{PREFETCH_HINT}. ({type(e).__name__}: {e})') from e
+                         f'{PREFETCH_HINT}. (datasets: {type(first).__name__}: {first}; cache folders: {err})') from first
     finally:
         dcfg.HF_DATASETS_OFFLINE = prev
 
