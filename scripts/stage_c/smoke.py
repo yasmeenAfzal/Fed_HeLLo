@@ -6,6 +6,9 @@ config/experiments/stage_c_smoke/..., which the analysis loaders (scripts/analys
   python scripts/stage_c/smoke.py plan [--half A|B] [--datasets d1,d2]   # 'dataset arm' lines
   python scripts/stage_c/smoke.py write [--check]                        # wrapper configs (committed; --check compares)
   python scripts/stage_c/smoke.py check --tag smoke_<job> [--half A|B] [--datasets ...] [--json out.json]
+  python scripts/stage_c/smoke.py failed [--write scripts/stage_c/resubmit_failed_smoke.sh]   # CP-10d 0038
+  python scripts/stage_c/smoke.py merge [--out log/stage_c_smoke_merged.json]                 # CP-10d 0038
+--only ds:arm,ds:arm (plan, check) restricts a job to those runs (the resubmission of failed runs).
 
 Halves: in each dataset the arms (sorted) alternate between half A and half B; scripts/stage_c/submit_smoke.sh runs
 half A on an L40S and half B on an RTX PRO 6000, so every dataset is exercised on both device models.
@@ -18,6 +21,7 @@ engine logs no round times: its wall time / 3 from exit.tsv, which includes load
 "== SMOKE FAIL (<n> runs)". Per-round seconds feed the Stage D planner (docs/STAGE_D.md) as measurements.
 """
 import argparse
+import glob
 import json
 import math
 import os
@@ -35,7 +39,7 @@ SMOKE_DIR = os.path.join(REPO, 'config', 'experiments', 'stage_c_smoke')
 SC = os.path.join(REPO, 'config', 'experiments', 'stage_c')
 
 
-def plan(half=None, datasets=None):
+def plan(half=None, datasets=None, only=None):
     main = mc.main_settings()
     out = []
     for ds in sorted(main):
@@ -44,8 +48,105 @@ def plan(half=None, datasets=None):
         arms = sorted(mc.arms(ds))
         for j, arm in enumerate(arms):
             h = 'A' if j % 2 == 0 else 'B'
-            if half is None or h == half:
+            if (half is None or h == half) and (only is None or (ds, arm) in only):
                 out.append((ds, main[ds], arm, h))
+    return out
+
+
+def parse_only(text):
+    """'ds:arm,ds:arm' -> {(ds, arm)}; every pair must be a planned smoke run."""
+    if not text:
+        return None
+    pairs = {tuple(x.split(':', 1)) for x in text.split(',') if x.strip()}
+    known = {(ds, arm) for ds, _, arm, _ in plan()}
+    bad = sorted(p for p in pairs if p not in known)
+    if bad:
+        raise SystemExit(f'!! not smoke runs: {bad}')
+    return pairs
+
+
+# ------------------------------------------------------------------ CP-10d 0038: failed runs, resubmission, merge
+HALF_GPU = {'A': 'L40S', 'B': 'RTX6000'}
+SMOKE_TIME = '16:00:00'
+_JOB = re.compile(r'stage_c_smoke_(\d+)$')
+
+
+def smoke_jobs(log_root='log'):
+    """[(job id, folder)] of the smoke jobs under log_root, oldest first."""
+    out = []
+    for d in glob.glob(os.path.join(log_root, 'stage_c_smoke_*')):
+        m = _JOB.search(d.rstrip('/'))
+        if m and os.path.isdir(d):
+            out.append((int(m.group(1)), d))
+    return sorted(out)
+
+
+def _rows(d):
+    p = os.path.join(d, 'smoke.json')
+    try:
+        return json.load(open(p)) if os.path.exists(p) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def _exits(d):
+    out = {}
+    p = os.path.join(d, 'exit.tsv')
+    if os.path.exists(p):
+        for line in open(p):
+            f = line.rstrip('\n').split('\t')
+            if len(f) >= 4:
+                out[(f[0], f[1])] = (int(f[2]), float(f[3]))
+    return out
+
+
+def status(log_root='log'):
+    """{(ds, arm): (ok, reason, job)} over every smoke job: ok if any job's check passed it (smoke.json ok);
+    otherwise the latest job's reason: its exit code in exit.tsv, its failed check, or never run."""
+    st = {(ds, arm): (False, 'never run', None) for ds, _, arm, _ in plan()}
+    for job, d in smoke_jobs(log_root):
+        rows = {(r['dataset'], r['arm']): r for r in _rows(d)}
+        for key, (code, _) in _exits(d).items():
+            if key not in st or st[key][0]:
+                continue
+            r = rows.get(key)
+            if r is not None and r.get('ok'):
+                st[key] = (True, 'ok', job)
+            elif code != 0:
+                st[key] = (False, f'exit code {code} (job {job}, {d}/{key[0]}_{key[1]}.err)', job)
+            else:
+                st[key] = (False, f"check failed: {(r or {}).get('error', 'not in smoke.json')} (job {job})", job)
+        for key, r in rows.items():          # a passed check counts even without an exit.tsv line
+            if key in st and r.get('ok') and not st[key][0]:
+                st[key] = (True, 'ok', job)
+    return st
+
+
+def resubmit_lines(st):
+    """One line per half with failed runs: bash scripts/stage_c/submit_smoke_half.sh <half> <GPU> 16:00:00 <ds:arm,..>
+    (each run keeps its half, so its device model)."""
+    half = {(ds, arm): h for ds, _, arm, h in plan()}
+    by = {}
+    for key in sorted(st):
+        if not st[key][0]:
+            by.setdefault(half[key], []).append(f'{key[0]}:{key[1]}')
+    return [f'bash scripts/stage_c/submit_smoke_half.sh {h} {HALF_GPU[h]} {SMOKE_TIME} {",".join(v)}'
+            for h, v in sorted(by.items())]
+
+
+def merge(log_root='log'):
+    """One row per smoke run (all 94): the passed row of the latest job that passed it, else the latest row seen
+    (ok False), else a 'never run' row. Each row gets smoke_job. make_submit.py / plan.py read only ok rows."""
+    best = {}
+    for job, d in smoke_jobs(log_root):
+        for r in _rows(d):
+            key = (r['dataset'], r['arm'])
+            r = dict(r, smoke_job=job)
+            if key not in best or r.get('ok') or not best[key].get('ok'):
+                best[key] = r
+    out = []
+    for ds, setting, arm, _ in plan():
+        out.append(best.get((ds, arm), dict(dataset=ds, setting=setting, arm=arm, ok=False, error='never run')))
     return out
 
 
@@ -144,7 +245,10 @@ def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=N
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['plan', 'write', 'check'])
+    ap.add_argument('cmd', choices=['plan', 'write', 'check', 'failed', 'merge'])
+    ap.add_argument('--only', help='ds:arm,ds:arm: only these runs (plan, check)')
+    ap.add_argument('--write', help='failed: write the resubmit lines to this file')
+    ap.add_argument('--out', help='merge: output file (default <log-root>/stage_c_smoke_merged.json)')
     ap.add_argument('--half', choices=['A', 'B'])
     ap.add_argument('--datasets')
     ap.add_argument('--tag')
@@ -154,8 +258,34 @@ def main(argv=None):
     ap.add_argument('--exit', help='exit.tsv of the job (dataset, arm, code, seconds): wall times')
     a = ap.parse_args(argv)
     dsl = a.datasets.split(',') if a.datasets else None
+    only = parse_only(a.only)
+    if a.cmd == 'failed':
+        st = status(a.log_root)
+        bad = sorted(k for k, v in st.items() if not v[0])
+        print(f'== {len(smoke_jobs(a.log_root))} smoke job(s); {len(st) - len(bad)} of {len(st)} runs passed; '
+              f'{len(bad)} to resubmit')
+        for k in bad:
+            print(f'   {k[0]} {k[1]}: {st[k][1]}')
+        lines = resubmit_lines(st)
+        if a.write:
+            with open(a.write, 'w') as f:
+                f.write(''.join(x + '\n' for x in lines))
+            print(f'== wrote {len(lines)} line(s) to {a.write}')
+        print('\n'.join(lines))
+        return 0
+    if a.cmd == 'merge':
+        rows = merge(a.log_root)
+        out = a.out or os.path.join(a.log_root, 'stage_c_smoke_merged.json')
+        with open(out, 'w') as f:
+            json.dump(rows, f, indent=1)
+        ok = sum(1 for r in rows if r.get('ok'))
+        print(f'== {out}: {ok} of {len(rows)} smoke runs measured (ok)')
+        for r in rows:
+            if not r.get('ok'):
+                print(f"   not ok: {r['dataset']} {r['arm']}: {r.get('error', '')}")
+        return 0 if ok == len(rows) else 1
     if a.cmd == 'plan':
-        for ds, setting, arm, h in plan(a.half, dsl):
+        for ds, setting, arm, h in plan(a.half, dsl, only):
             print(ds, setting, arm, config_rel(ds, setting, arm))
         return 0
     if a.cmd == 'write':
@@ -174,7 +304,7 @@ def main(argv=None):
             if len(f) >= 4:
                 walls[(f[0], f[1])] = float(f[3])
     rows = [check_one(ds, s, arm, f'{a.tag}_{arm}', a.log_root, wall=walls.get((ds, arm)))
-            for ds, s, arm, _ in plan(a.half, dsl)]
+            for ds, s, arm, _ in plan(a.half, dsl, only)]
     print('| dataset | arm | ok | rounds | metric | last | s per round (with eval) | note |')
     print('|---|---|---|---|---|---|---|---|')
     for r in rows:

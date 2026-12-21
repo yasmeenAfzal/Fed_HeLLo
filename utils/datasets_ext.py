@@ -59,13 +59,39 @@ def _local_root():
     return os.environ.get('STAGE_C_LOCAL') or None
 
 
+PREFETCH_HINT = ('run `python scripts/stage_c/prefetch.py` on the login node (internet) with the same HF_HOME, '
+                 'then resubmit')
+
+
+class NotInCache(RuntimeError):
+    """A Stage C dataset is not in the HF cache (compute jobs never download)."""
+
+
+def cache_only_load(name, *a, **k):
+    """datasets.load_dataset from the HF cache only (CP-10d 0038): datasets' offline switch is on for the call,
+    whatever the environment, so a job never tries the network; a missing item raises NotInCache naming
+    scripts/stage_c/prefetch.py."""
+    import datasets
+    from datasets import config as dcfg
+    prev = dcfg.HF_DATASETS_OFFLINE
+    dcfg.HF_DATASETS_OFFLINE = True
+    try:
+        return datasets.load_dataset(name, *a, **k)
+    except (ConnectionError, FileNotFoundError) as e:
+        call = ', '.join([repr(name)] + [repr(x) for x in a] + [f'{kk}={v!r}' for kk, v in k.items()])
+        raise NotInCache(f'load_dataset({call}) is not in the HF cache (HF_HOME={os.environ.get("HF_HOME")}): '
+                         f'{PREFETCH_HINT}. ({type(e).__name__}: {e})') from e
+    finally:
+        dcfg.HF_DATASETS_OFFLINE = prev
+
+
 def hub_load(name, *a, **k):
-    """datasets.load_dataset for the Stage C hub ids; with STAGE_C_LOCAL set (tests), load_from_disk of
-    <STAGE_C_LOCAL>/<short name> instead (a DatasetDict with the same splits and columns)."""
+    """datasets.load_dataset for the Stage C hub ids, from the HF cache only (cache_only_load); with STAGE_C_LOCAL set
+    (tests), load_from_disk of <STAGE_C_LOCAL>/<short name> instead (a DatasetDict with the same splits and columns)."""
     import datasets
     root = _local_root()
     if root is None:
-        return datasets.load_dataset(name, *a, **k)
+        return cache_only_load(name, *a, **k)
     short = {v: key for key, v in HUB.items()}.get(name, name)
     if name == 'json':
         short = 'dolly15k'
@@ -214,7 +240,14 @@ def load_partition_ext(args):
     if args.dataset not in NEW_LOADERS:
         import utils.data_pre_process as dpp
         if _local_root() is None:
-            return dpp.load_partition(args)
+            # the original loader (unmodified) reads cifar100 / lex_glue through its own load_dataset name, which is
+            # pointed at the cache-only load for the call (as STAGE_C_LOCAL does below for tests)
+            orig = dpp.load_dataset
+            dpp.load_dataset = cache_only_load
+            try:
+                return dpp.load_partition(args)
+            finally:
+                dpp.load_dataset = orig
         orig = dpp.load_dataset
         dpp.load_dataset = lambda name, *a, **k: hub_load(name, *a, **k)
         try:

@@ -1,4 +1,5 @@
-"""Stage C data and model download (CP-10d 0030, docs/STAGE_C.md). Run ONCE on the login node (internet; downloads
+"""Stage C data and model download (CP-10d 0030, docs/STAGE_C.md; CP-10d 0038: use scripts/stage_c/prefetch.py, which reads
+the names from the code and configs and verifies offline; this script keeps --check and the manifest). Run ONCE on the login node (internet; downloads
 only, no training), in the fedhello env, with the same HF_HOME as the jobs. Compute jobs then run offline
 (HF_HUB_OFFLINE=1, HF_DATASETS_OFFLINE=1, TRANSFORMERS_OFFLINE=1).
 

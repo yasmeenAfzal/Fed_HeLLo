@@ -2,9 +2,10 @@
 # CP-10d 0034 Stage C smoke: every arm of every dataset's MAIN setting, 3 rounds, real data and models
 # (scripts/stage_c/smoke.py). Half A runs on an L40S, half B on an RTX PRO 6000; submit both with
 #   scripts/stage_c/submit_smoke.sh            (you run it; it calls submit_gpu.sh twice)
-# Environment: HALF (A|B, required), GPU_TYPE (set by submit_gpu.sh), DATASETS (optional, comma list),
+# Environment: HALF (A|B, required), GPU_TYPE (set by submit_gpu.sh), DATASETS (optional, comma list), SMOKE_ONLY
+#   (optional, ds:arm,ds:arm: only these runs, for resubmitting failed ones),
 #   PACK (arms run concurrently, default GPU_MAX_PACK from aoraki_gpu_nodes.conf), PACK_LLM (default 1 for NI / Dolly).
-# Not an accuracy run; nothing here is a result. Needs scripts/data/prepare_stage_c.py (login node) first.
+# Not an accuracy run; nothing here is a result. Needs scripts/stage_c/prefetch.py (login node) first.
 # Time: no Stage C per-round time is measured yet, so this job's limit is a pre-measurement cap (16 h: each NI / Dolly
 # arm evaluates its full test set once, in round 3); the check below prints the measured seconds per round per
 # (dataset, arm, GPU), which set every later time limit (x 1.5 / x 2; scripts/stage_d/plan.py reads smoke.json).
@@ -45,6 +46,8 @@ python scripts/stage_c/smoke.py write --check || { echo "!! smoke configs differ
 TAG="smoke_${SLURM_JOB_ID}"
 DS_ARG=()
 [ -n "${DATASETS:-}" ] && DS_ARG=(--datasets "$DATASETS")
+# CP-10d 0038: SMOKE_ONLY=ds:arm,... runs only those (scripts/stage_c/resubmit_failed_smoke.sh)
+[ -n "${SMOKE_ONLY:-}" ] && DS_ARG+=(--only "$SMOKE_ONLY")
 python scripts/stage_c/smoke.py plan --half "$HALF" ${DS_ARG[@]+"${DS_ARG[@]}"} > "$OUT/plan.txt" || exit 2
 echo "== $(wc -l < "$OUT/plan.txt") runs in half $HALF"
 
