@@ -4,3 +4,4 @@ round = 3
 prism_eval_schedule = 'sparse'
 prism_eval_test_every = 1000000
 prism_eval_test_last = 1
+stage_c_eval_compare = 256

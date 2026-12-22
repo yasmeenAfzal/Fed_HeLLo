@@ -75,7 +75,7 @@ from utils.prism import make_generator, allocate_client, successive_sampling_pi
 from utils.prism_log import RunLogger
 from utils.prism_eval import prism_eval
 from test import test_vit
-from utils.mem import on_copy
+from utils.mem import on_copy, TRACK as MEM_TRACK, free_between_phases   # CP-10d 0042: per-phase memory
 
 from ..solver.local_solver import LocalUpdate
 from ..solver.global_aggregator import prism_average_lora, PrismServerState, PRISM_LAYER_RE
@@ -473,6 +473,8 @@ def ffm_prism(args):
         times['alloc'] = times['alloc_pre'] + time.time() - t1
 
         # -------------------------------------------------------------- local training (as the existing engine)
+        MEM_TRACK.start_round()
+        MEM_TRACK.begin('train')
         t2 = time.time()
         net_glob.train()
         local_solver = solver_cls(args=args)
@@ -516,7 +518,10 @@ def ffm_prism(args):
             local_updates.append(model_update)
             metas.append({'n': n_true[i], 'pi': pi_all[i].copy(), 'tier': args.user_groupid_list[i],
                           'lr': args.local_lr, 'steps': args.tau * len(data_loader_list[i])})
+            del local_model
+            MEM_TRACK.client()
         times['train'] = time.time() - t2
+        MEM_TRACK.end('train')
         if len(local_updates) == 0:
             continue
         norm = float(torch.median(torch.stack(delta_norms))) if delta_norms else float('nan')
@@ -553,6 +558,8 @@ def ffm_prism(args):
                                            for k, v in head_before.items()))) if head_before else None
 
         # -------------------------------------------------------------- evaluation (as the existing engine)
+        free_between_phases()
+        MEM_TRACK.begin('eval')
         t4 = time.time()
         net_glob.load_state_dict(global_model)
         net_glob.eval()
@@ -586,6 +593,7 @@ def ffm_prism(args):
             best_test_acc = test_acc
             metric_keys['Accuracy'] = 1
         times['eval'] = time.time() - t4
+        MEM_TRACK.end('eval')
         times['eval_test'], times['eval_val'] = t_test, times['eval'] - t_test
         times['round'] = time.time() - t0
         args.logger.info('t {:3d}: train_loss = {:.3f}, norm = {:.3f}, test_acc = {}'.format(
@@ -602,6 +610,7 @@ def ffm_prism(args):
         bytes_up += sum(v.numel() * v.element_size() for _, u in head_updates for v in u.values())
         bytes_up += sum(v.numel() * 4 for d in ctrl_deltas for v in d.values())   # SCAFFOLD control deltas
         log.append('rounds.jsonl', {
+            'mem': MEM_TRACK.take(),
             'round': t, 'selected': [int(i) for i in selected_idxs], 'lr': args.local_lr,
             'train_loss': train_loss, 'train_loss_tier': {k: float(np.mean(v)) for k, v in loss_tier.items()},
             'median_update_norm': norm, 'bytes_up': bytes_up,

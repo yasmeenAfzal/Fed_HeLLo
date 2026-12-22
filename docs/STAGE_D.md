@@ -188,3 +188,54 @@ CP-10d 0041 (Yasmeen, 2026-12-22), written before any Stage D run (none has been
    printed separately (timed by the plain arms' measurements). If S4 is not run, its families are reported as
    WITHHELD and are not results.
 
+
+## Amendment 2026-12-23
+
+CP-10d 0042 (Yasmeen, 2026-12-22), written before any Stage D run (none has been submitted). Reason: compute budget;
+no Stage D or Stage C result was seen (only the smoke's times and peak memory). Recorded by
+`python scripts/stage_d/record_b4.py --amend 2026-12-23`.
+
+1. **Scope, S1** (other splits and RoC 1:1:1): only CIFAR-100 and DomainNet-121, every non-main Stage C setting of
+   each (5 per dataset), the same arms as P, **seeds 10-12** (scripts/stage_d/registry.py S1_DATASETS / S1_SEEDS).
+   S1 on LEDGAR, NI and Dolly-15k is dropped. P, S2, S3 and S4 are unchanged. The S1 families keep their rule (per
+   baseline, Holm across the S1 settings that are run). Run counts:
+
+   | block | runs |
+   |---|---|
+   | P | 175 |
+   | S1 | 210 |
+   | S2 | 220 |
+   | S3 | 39 |
+
+   Total 644 runs (S4, opt-in: 18 more). This replaces the S1 row (525) and "Total 959 runs" of section Runs.
+2. **Devices by memory, balanced:** a (dataset, setting, seed) group may run on the L40S only if every arm it runs has
+   a measured peak (latest smoke attempt) with 1.3 x peak <= the L40S's usable memory (GPU memory - 1 GB); NI arms
+   additionally need a measurement made with the 0042 code (per-phase peaks logged); an arm without such a
+   measurement counts as not fitting. Other groups run on the RTX PRO 6000. Among groups that fit both models, the
+   model is chosen to minimise the overall expected wall-clock (scripts/stage_d/plan.py balance: largest groups first
+   onto the model whose QOS finishes earlier, then single-group moves while the simulated wall-clock of the submit
+   order drops). Every group still runs on ONE device model. This replaces "groups alternate L40S / RTX PRO 6000
+   within each dataset (about half each)" and the LEDGAR RTX-only pin of amendment 2026-12-22 item 2 (LEDGAR now
+   follows the memory rule; its measured peaks do not fit the L40S). LEDGAR stays one run per GPU.
+3. **Proxy times:** a run without a measurement on its own setting uses the same arm's main-setting measurement
+   multiplied by (clients per round of its config / of the main config); the job's own rounds multiply it as for
+   every job, then the frozen x2 margin applies. make_submit.py lists every job that uses a proxy.
+4. **Wall-clock cap:** make_submit.py writes no submit file if the overall expected wall-clock (8 concurrent jobs per
+   QOS, the QOS in parallel, jobs started in file order) exceeds 14 days; it prints what would need cutting (per block
+   and dataset: runs, GPU-hours and the wall-clock without it, and the smallest cut in the order S4, S3, S1, S2). P is
+   never proposed for cutting. Any cut is a further dated amendment.
+5. **Memory fixes that do not change results** (tests/test_cp10d_0042.py, CPU; GPU checks in the memory re-smoke):
+   * Fed-PLoRA: the 16 parallel rank-1 adapters of each module saved their own activations for the backward pass
+     (about +62 GB at LEDGAR's batch of 128; the smoke's out-of-memory on the 95 GB card). Their forward now runs under
+     non-reentrant checkpointing with the RNG state preserved: the same autograd graph, recomputed saved tensors.
+     Bitwise identical losses, parameters and RNG state on the CPU (with and without autocast).
+   * NI / Dolly-15k evaluation: `stage_c_eval_micro: 8`: each batch of 32 prompts (generation) or examples
+     (teacher-forced ROUGE-L) runs through the model in chunks of 8 rows with the batch's own padding; the batches and
+     the per-batch averaging are unchanged. Identical texts and metrics on the CPU; the re-smoke compares the chunked
+     and unchunked evaluation of the first 256 test prompts on the GPU (`stage_c_eval_compare`) and fails the run if
+     anything differs. If that GPU check fails, chunking is switched off (`stage_c_eval_micro` removed) by a further
+     amendment before any Stage D run.
+   * Between training and evaluation every round: gc.collect() and torch.cuda.empty_cache(); per-phase peak memory
+     (train, eval, generate, teacher_forced) and the allocated memory after each client are logged (rounds.jsonl
+     `mem`, STAGE_C_PEAK_MEM `phases`). No computation changes.
+   Training batch sizes and every training hyperparameter are unchanged.

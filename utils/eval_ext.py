@@ -115,12 +115,70 @@ def greedy_generate(model, enc, pad_token_id, max_new_tokens=GEN_MAX_NEW_TOKENS)
     return cut_at_eos(out[:, start:].tolist(), set(eos))
 
 
-def _llm_eval(model, dataset, args, t):
-    from accelerate import Accelerator
+def _micro(batch, mb):
+    """Split a dict of (rows x ...) tensors into consecutive row chunks of at most mb rows (None: one chunk). The
+    padding is the original batch's: every chunk keeps all columns."""
+    n = next(iter(batch.values())).shape[0]
+    if not mb or mb >= n:
+        return [batch]
+    return [{k: v[s:s + mb] for k, v in batch.items()} for s in range(0, n, mb)]
+
+
+def _llm_pass(model, acc, dev, tok, prompts, references, dataset, args, gb, mb):
+    """One ROUGE-L evaluation pass: (preds, refs, tf list). mb: micro-batch rows (None = the whole batch, as before
+    CP-10d 0042). The batches, their padding and the per-batch averaging of the teacher-forced metric are those of
+    batch size gb whatever mb is; only the rows given to one forward / generate call change."""
     from torch.utils.data import DataLoader
     from utils.datasets_ext import collate_for
+    from utils.mem import TRACK
+    preds, refs = [], []
+    side = tok.truncation_side
+    tok.truncation_side = 'left'   # a prompt longer than 512 tokens keeps its end ("### Response:")
+    try:
+        with TRACK.sub('generate'):
+            for i in range(0, len(prompts), gb):
+                enc = tok(prompts[i:i + gb], return_tensors='pt', padding=True, truncation=True, max_length=512)
+                enc = {k: v.to(dev) for k, v in enc.items() if k in ('input_ids', 'attention_mask')}
+                rows = []
+                for part in _micro(enc, mb):
+                    with torch.no_grad():
+                        rows += greedy_generate(acc.unwrap_model(model), part, tok.pad_token_id)
+                preds += tok.batch_decode(rows, skip_special_tokens=True)
+                refs += references[i:i + gb]
+                del enc
+    finally:
+        tok.truncation_side = side
+    # the authors' teacher-forced metric
+    loader = DataLoader(dataset, collate_fn=collate_for(args, train=False), batch_size=gb)
+    tf = []
+    with TRACK.sub('teacher_forced'):
+        for batch in loader:
+            batch = {k: v.to(dev) for k, v in batch.items()}
+            pr = []
+            for part in _micro(batch, mb):
+                with torch.no_grad():
+                    pr.append(model(**part).logits.argmax(-1).cpu())
+            pr = torch.cat(pr, 0).numpy()
+            lab = batch['labels'].cpu().numpy().copy()
+            lab[lab == -100] = tok.pad_token_id
+            tf.append(rouge_l_mean(tok.batch_decode(pr, skip_special_tokens=True),
+                                   tok.batch_decode(lab, skip_special_tokens=True)))
+            del batch
+    return preds, refs, tf
+
+
+def _llm_eval(model, dataset, args, t):
+    """ROUGE-L of greedy generation (primary) and the authors' teacher-forced ROUGE-L, in batches of
+    stage_c_gen_batch prompts (default GEN_BATCH). CP-10d 0042: stage_c_eval_micro (default None = off) runs each
+    batch through the model in chunks of that many rows, with the batch's own padding, to lower the evaluation's
+    peak memory; stage_c_eval_compare (smoke only, default off; True = all prompts, n = the first n prompts in whole
+    batches) also runs the unchunked pass on them and logs in test_extra 'eval_compare' whether the generated texts
+    and both metrics on those prompts are identical."""
+    from accelerate import Accelerator
     tok = args.tokenizer
     gb = int(getattr(args, 'stage_c_gen_batch', None) or GEN_BATCH)
+    mb = getattr(args, 'stage_c_eval_micro', None)
+    mb = int(mb) if mb else None
     limit = getattr(args, 'stage_c_eval_limit', None)   # smoke runs only; None = the whole test set
     if limit:
         dataset = dataset.select(range(min(int(limit), len(dataset))))
@@ -128,35 +186,33 @@ def _llm_eval(model, dataset, args, t):
     model.eval()
     model = acc.prepare(model)
     dev = acc.device
-    preds, refs = [], []
     prompts, references = list(dataset['prompt']), list(dataset['reference'])
-    side = tok.truncation_side
-    tok.truncation_side = 'left'   # a prompt longer than 512 tokens keeps its end ("### Response:")
-    for i in range(0, len(prompts), gb):
-        enc = tok(prompts[i:i + gb], return_tensors='pt', padding=True, truncation=True, max_length=512)
-        enc = {k: v.to(dev) for k, v in enc.items() if k in ('input_ids', 'attention_mask')}
-        with torch.no_grad():
-            rows = greedy_generate(acc.unwrap_model(model), enc, tok.pad_token_id)
-        preds += tok.batch_decode(rows, skip_special_tokens=True)
-        refs += references[i:i + gb]
-    tok.truncation_side = side
-    gen = rouge_l_mean(preds, refs)
-    # the authors' teacher-forced metric
-    loader = DataLoader(dataset, collate_fn=collate_for(args, train=False), batch_size=gb)
-    tf = []
-    for batch in loader:
-        batch = {k: v.to(dev) for k, v in batch.items()}
-        with torch.no_grad():
-            pr = model(**batch).logits.argmax(-1).cpu().numpy()
-        lab = batch['labels'].cpu().numpy().copy()
-        lab[lab == -100] = tok.pad_token_id
-        tf.append(rouge_l_mean(tok.batch_decode(pr, skip_special_tokens=True),
-                               tok.batch_decode(lab, skip_special_tokens=True)))
-    from utils.mem import release_accelerator, release_amp_wrapper   # CP-10d 0040: AMP-wrapper cycle (utils/mem.py)
-    release_amp_wrapper(model)
-    release_accelerator(acc)
-    args.logger.info({'rougeL_gen': gen, 'rougeL_tf': float(np.mean(tf))}, main_process_only=True)
-    return gen, {'rougeL_tf': float(np.mean(tf)), 'n_eval': len(preds)}
+    try:
+        preds, refs, tf = _llm_pass(model, acc, dev, tok, prompts, references, dataset, args, gb, mb)
+        gen = rouge_l_mean(preds, refs)
+        extra = {'rougeL_tf': float(np.mean(tf)), 'n_eval': len(preds), 'eval_micro': mb}
+        cmp_n = getattr(args, 'stage_c_eval_compare', False)
+        if cmp_n and mb:
+            # True: the whole test set; an integer n: its first n prompts, rounded down to whole batches of gb (the
+            # batches are evaluated independently, so the chunked results of those batches are the ones compared)
+            n = len(prompts) if cmp_n is True else max(gb, (min(int(cmp_n), len(prompts)) // gb) * gb)
+            n = min(n, len(prompts))
+            sub = dataset.select(range(n)) if n < len(prompts) else dataset
+            p0, _, tf0 = _llm_pass(model, acc, dev, tok, prompts[:n], references[:n], sub, args, gb, None)
+            nb = len(tf0)
+            extra['eval_compare'] = {
+                'micro': mb, 'batch': gb, 'n_prompts': n, 'texts_equal': p0 == preds[:n],
+                'n_texts_differ': int(sum(a != b for a, b in zip(p0, preds[:n]))),
+                'rougeL_gen_equal': rouge_l_mean(p0, refs[:n]) == rouge_l_mean(preds[:n], refs[:n]),
+                'rougeL_tf_equal': list(tf0) == list(tf[:nb])}
+    finally:
+        from utils.mem import release_accelerator, release_amp_wrapper   # CP-10d 0040: AMP-wrapper cycle (utils/mem.py)
+        release_amp_wrapper(model)
+        release_accelerator(acc)
+    args.logger.info({'rougeL_gen': gen, 'rougeL_tf': extra['rougeL_tf'],
+                      **({'eval_compare': extra['eval_compare']} if 'eval_compare' in extra else {})},
+                     main_process_only=True)
+    return gen, extra
 
 
 def evaluate_task(model, dataset, args, t, stats=False):

@@ -63,7 +63,7 @@ from utils.prism_log import RunLogger, partition_sha256
 from utils.prism_eval import prism_eval
 from utils import fedhera_port as fh
 from test import test_vit
-from utils.mem import on_copy
+from utils.mem import on_copy, TRACK as MEM_TRACK, free_between_phases   # CP-10d 0042: per-phase memory
 from .ffm_fedavg_depthffm_fim import vit_collate_fn
 from .ffm_prism import _cfg, _args_dict, _load_partition_with_holdout, LocalUpdateExactFreeze, VAL_HOLDOUT_SEED
 from .ffm_fedhera import lora_modules
@@ -133,7 +133,70 @@ def plora_install(module, gA, gB, train_idx, scale, dropout):
     for j, n in enumerate(names):
         module.lora_A[n].weight.requires_grad_(j in keep)
         module.lora_B[n].weight.requires_grad_(j in keep)
+    plora_recompute(module)
     return names
+
+
+_PLORA_CLASSES = {}
+
+
+def plora_recompute(module):
+    """CP-10d 0042: the smoke's LEDGAR fedplora run ran out of memory on the 95 GB card (92.85 GiB allocated, alone).
+    Cause: with stock peft every one of the P = 16 parallel adapters of a module saves its own activations for the
+    backward pass, whether its weights train or not (the gradient still flows through it to x): the half-precision
+    copy of dropout_i(x) that lora_A's matmul saves plus dropout_i's mask, about 3 bytes per element of x per
+    adapter. Measured on the CPU (tests/test_cp10d_0042.py, saved-tensor bytes of a BERT-base training forward):
+    +0.48 GB per sample over a plain rank-16 LoRA, i.e. about +62 GB at LEDGAR's batch of 128, on top of the 50-58 GB
+    the other LEDGAR arms peak at. Nothing accumulates across clients (the same test: memory is flat).
+
+    Fix, results unchanged: the module's class is switched to a subclass whose forward runs peft 0.10.0's adapter
+    loop (verbatim) under torch.utils.checkpoint with use_reentrant=False and preserve_rng_state=True. Non-reentrant
+    checkpointing (torch 2.0.1) runs the forward exactly as before and builds the same autograd graph; it only
+    replaces the tensors the graph saves by placeholders and recomputes them, with the RNG state of the forward
+    restored, the first time the backward needs them. The backward nodes, their order and their inputs are the same,
+    so gradients are bitwise the same (tested on the CPU against stock peft over several AdamW steps with dropout;
+    the next smoke checks the GPU). The global RNG streams after the step are unchanged (the recomputation runs
+    inside fork_rng). Cost: one extra forward of the rank-1 adapters per step (no base-layer work).
+    Evaluation (no grad), disabled or merged adapters, mixed-batch adapter_names and DoRA use peft's forward."""
+    base = type(module)
+    if getattr(base, '_plora_recompute', False):
+        return module
+    cls = _PLORA_CLASSES.get(base)
+    if cls is None:
+        cls = type('PloraRecompute' + base.__name__, (base,), {'forward': _plora_forward, '_plora_adapters':
+                                                            _plora_adapters, '_plora_recompute': True})
+        _PLORA_CLASSES[base] = cls
+    module.__class__ = cls
+    return module
+
+
+def _plora_adapters(self, result, x):
+    # peft 0.10.0 tuners/lora/layer.py Linear.forward, the loop over the active adapters, verbatim (no DoRA here)
+    for active_adapter in self.active_adapters:
+        if active_adapter not in self.lora_A.keys():
+            continue
+        lora_A = self.lora_A[active_adapter]
+        lora_B = self.lora_B[active_adapter]
+        dropout = self.lora_dropout[active_adapter]
+        scaling = self.scaling[active_adapter]
+        x = x.to(lora_A.weight.dtype)
+        result = result + lora_B(lora_A(dropout(x))) * scaling
+    return result
+
+
+def _plora_forward(self, x, *args, **kwargs):
+    from torch.utils.checkpoint import checkpoint
+    plain = (self.disable_adapters or self.merged or kwargs.get('adapter_names') is not None
+             or not torch.is_grad_enabled()
+             or any(getattr(self, 'use_dora', {}).get(a, False) for a in self.active_adapters))
+    if plain:
+        return super(type(self), self).forward(x, *args, **kwargs)
+    self._check_forward_args(x, *args, **kwargs)
+    kwargs.pop('adapter_names', None)
+    result = self.base_layer(x, *args, **kwargs)
+    torch_result_dtype = result.dtype
+    result = checkpoint(self._plora_adapters, result, x, use_reentrant=False, preserve_rng_state=True)
+    return result.to(torch_result_dtype)
 
 
 def plora_read(module, P):
@@ -310,6 +373,8 @@ def ffm_rankhet(args):
         client_base = dense if mode == 'flora' else {k: torch.zeros_like(dense[k]) for k in keys}
         uploads, losses, weights = [], [], []
         bytes_up = bytes_down = 0
+        MEM_TRACK.start_round()
+        MEM_TRACK.begin('train')
         t2 = time.time()
         pgen = make_generator(pseed, t, 'fedplora_init') if mode == 'fedplora' else None
         for i in selected:
@@ -340,6 +405,7 @@ def ffm_rankhet(args):
                 if loss:
                     losses.append(float(loss))
                 del model
+                MEM_TRACK.client()
                 continue
             model = copy.deepcopy(net_with(client_base))
             cm = lora_modules(model, ext)
@@ -373,10 +439,12 @@ def ffm_rankhet(args):
             if loss:
                 losses.append(float(loss))
             del model
+            MEM_TRACK.client()
         if mode == 'flora':   # every client downloads the stacked factors of the round (instead of r_i each)
             stacked = sum(r for _, r, _ in uploads)
             bytes_down = len(uploads) * sum((specs[k][0] + specs[k][1]) * stacked * 4 for k in keys)
         times['train'] = time.time() - t2
+        MEM_TRACK.end('train')
 
         t3 = time.time()
         before = {k: v.clone() for k, v in eff_dense().items()}
@@ -431,6 +499,8 @@ def ffm_rankhet(args):
         after = eff_dense()
         upd_norm = float(torch.sqrt(sum(((after[k] - before[k]) ** 2).sum() for k in keys)))
 
+        free_between_phases()
+        MEM_TRACK.begin('eval')
         t4 = time.time()
         net = net_with(after)
         net.eval()
@@ -460,11 +530,13 @@ def ffm_rankhet(args):
             best = test_acc
             metric_keys['Accuracy'] = 1
         times['eval'] = time.time() - t4
+        MEM_TRACK.end('eval')
         times['round'] = time.time() - t0
         train_loss = float(np.mean(losses)) if losses else float('nan')
         log.append('rounds.jsonl', {
             'round': t, 'selected': [int(i) for i in selected], 'lr': args.local_lr, 'train_loss': train_loss,
             'bytes_up': int(bytes_up), 'bytes_down': int(bytes_down), 'rankhet_mode': mode,
+            'mem': MEM_TRACK.take(),
             'rankhet_agg': rcfg['rankhet_agg'],
             'prism': ({k: {x: v for x, v in (pstate[k].last or {}).items() if isinstance(v, (int, float, bool))}
                        for k in keys[:2]} if pstate is not None else None),

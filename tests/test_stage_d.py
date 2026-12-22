@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(REPO, 'tests'))
 sys.path.insert(0, os.path.join(REPO, 'scripts', 'stage_d'))
 import registry as R  # noqa: E402
 import plan as P  # noqa: E402
+import make_submit as MS  # noqa: E402
 
 PY = sys.executable
 
@@ -36,9 +37,14 @@ def test_registry_run_set():
     assert R.result_arm('fedprism') == 'fedprism_s2'
     # the counts quoted in docs/STAGE_D.md
     c = Counter(j['block'] for j in R.jobs('fedprism'))
-    assert dict(c) == {'P': 175, 'S1': 525, 'S2': 220, 'S3': 39}
+    # CP-10d 0042 (amendment 2026-12-23): S1 only CIFAR-100 and DomainNet-121, seeds 10-12 (was 525 runs, total 959)
+    assert dict(c) == {'P': 175, 'S1': 210, 'S2': 220, 'S3': 39}
+    assert {j['dataset'] for j in R.jobs('fedprism') if j['block'] == 'S1'} == {'cifar100', 'domainnet121'}
+    assert {j['seed'] for j in R.jobs('fedprism') if j['block'] == 'S1'} == {10, 11, 12}
     doc = open(os.path.join(REPO, 'docs', 'STAGE_D.md')).read()
     assert 'Total 959 runs' in doc and all(f'| {n} |' in doc for n in (175, 525, 220, 39))
+    amend = doc.split('## Amendment 2026-12-23', 1)[1]
+    assert 'Total 644 runs' in amend and all(f'| {n} |' in amend for n in (175, 210, 220, 39))
 
 
 def test_stage_d_configs_generated():
@@ -73,11 +79,8 @@ def test_planner_devices_times_hours():
     for (ds, _, _), g in groups.items():
         assert len(g) == 1                          # one device model per (dataset, setting, seed) group
         per_ds[ds][next(iter(g))] += 1
-    for ds, c in per_ds.items():
-        if ds in P.PIN_GPU:                         # CP-10d 0040: LEDGAR on the RTX PRO 6000 only
-            assert set(c) == {P.PIN_GPU[ds]}, (ds, c)
-        else:
-            assert abs(c['L40S'] - c['RTX6000']) <= 1, (ds, c)
+    for ds, c in per_ds.items():                    # CP-10d 0042: no measured memory -> the RTX PRO 6000 only
+        assert set(c) == {'RTX6000'}, (ds, c)
     for j in jobs:
         # CP-10d 0040: no measured peak memory -> one run per job
         assert len(j['runs']) <= (R.PACK_LLM if j['dataset'] in R.mc.LLM else 1)
@@ -117,7 +120,8 @@ def test_planner_lookup_rules():
     assert tot[4] == len(jobs) and tot[2] == 0 and any('NO measurement' in x for x in lines)
 
 
-def _smoke_file(tmp_path, s=12.0, winners=('fedprism_r32', 'fedprism', 'fedhera_prismagg_m2')):
+def _smoke_file(tmp_path, s=12.0, winners=('fedprism_r32', 'fedprism', 'fedhera_prismagg_m2'), peak=None):
+    """peak: {dataset: peak GB} logged with per-phase peaks (CP-10d 0042), or None (no memory measured)."""
     rows, seen = [], set()
     for w in winners:
         for j in R.jobs(w, blocks=('P', 'S1', 'S2')):     # smoke.json covers the Stage C tree only
@@ -127,6 +131,8 @@ def _smoke_file(tmp_path, s=12.0, winners=('fedprism_r32', 'fedprism', 'fedhera_
             seen.add((ds, setting, j['arm']))
             for g in ('NVIDIA L40S', 'NVIDIA RTX PRO 6000 Blackwell Server Edition'):
                 rows.append(dict(dataset=ds, setting=setting, arm=j['arm'], ok=True, gpu=g, s_round_full=s))
+                if peak and ds in peak:
+                    rows[-1].update(peak_gb=peak[ds], peak_phases={'train': {'peak_reserved_gb': peak[ds]}})
     f = tmp_path / 'smoke.json'
     f.write_text(json.dumps(rows))
     return str(f)
@@ -315,7 +321,8 @@ def test_make_submit(tmp_path):
     prov.write_text(json.dumps(dict(json.load(open(os.path.join(REPO, 'docs', 'B4_RECORD.json'))), status='provisional')))
     p = subprocess.run([PY, ms], cwd=REPO, capture_output=True, text=True, env=dict(env, STAGE_D_B4_RECORD=str(prov)))
     assert p.returncode == 3 and 'provisional' in p.stdout and not os.listdir(out)   # B4 not final
-    smoke = _smoke_file(tmp_path, s=12.0)
+    smoke = _smoke_file(tmp_path, s=12.0, peak={'cifar100': 10.0, 'domainnet121': 12.0, 'ledgar': 50.0,
+                                                'natural_instruction': 30.0, 'dolly15k': 20.0})
     p = run('--smoke', smoke)
     assert p.returncode == 0, p.stdout
     jobs = P.build('fedhera_prismagg_m2', P.measurements([smoke]), allow_proxy=True, pk=P.peaks([smoke]))
@@ -337,9 +344,18 @@ def test_make_submit(tmp_path):
             order.append(j['dataset'])
     assert len(order) == len(set(order)) == 5                       # one block of lines per dataset
     assert [tot[d] for d in order] == sorted(tot[d] for d in order)  # cheapest datasets first
-    c = Counter(x.split()[2] for x, j in zip(lines, jobs) if j['dataset'] not in P.PIN_GPU)
-    assert abs(c['L40S'] - c['RTX6000']) / sum(c.values()) < 0.1
-    assert {x.split()[2] for x, j in zip(lines, jobs) if j['dataset'] == 'ledgar'} == {'RTX6000'}   # CP-10d 0040
+    # CP-10d 0042: by memory (LEDGAR's 50 GB x 1.3 does not fit the L40S), balanced, one model per group
+    assert {x.split()[2] for x, j in zip(lines, jobs) if j['dataset'] == 'ledgar'} == {'RTX6000'}
+    assert {x.split()[2] for x in lines} == {'L40S', 'RTX6000'}
+    grp = defaultdict(set)
+    for x, j in zip(lines, jobs):
+        grp[(j['dataset'], j['setting_key'], j['seed'])].add(x.split()[2])
+    assert all(len(v) == 1 for v in grp.values())
+    w = MS.wall_clock(jobs)
+    assert 'overall expected wall-clock' in p.stdout and '| block | device |' in p.stdout
+    assert 'proxy times (main-setting measurement x clients/round' in p.stdout
+    allrtx = [dict(j, gpu='RTX6000') for j in jobs]
+    assert max(w.values()) <= max(MS.wall_clock(allrtx).values())
     assert 'memory packing (1.3 x measured peak' in p.stdout
     # waves under a per-user submit limit: same lines, same order, old files replaced
     p = run('--smoke', smoke, '--max-submit', '100')

@@ -32,6 +32,18 @@ CP-10d 0040 (docs/STAGE_D.md, amendment 2026-12-21), memory-based packing and de
     if a conversion is needed but no pair measured on both models exists;
   * device pins: LEDGAR runs on the RTX PRO 6000 only (PIN_GPU); any other dataset with an arm whose per-arm memory
     exceeds the L40S's usable memory is pinned the same way (printed). Every group still runs on ONE device model.
+
+CP-10d 0042 (docs/STAGE_D.md, amendment 2026-12-23, compute budget, no results seen):
+  * devices by memory, balanced: a (dataset, setting, seed) group may run on the L40S only if EVERY arm it runs has a
+    measured peak with 1.3 x peak <= the L40S's usable memory (NI arms additionally need a measurement with per-phase
+    peaks, i.e. from the 0042 code: REMEASURE_FOR_L40S); otherwise it runs on the RTX PRO 6000 (an unmeasured peak
+    counts as not fitting). Among the groups that fit both, the models are chosen to minimise the overall expected
+    wall-clock (balance(): largest groups first onto the model that finishes earlier, then single-group moves while
+    the simulated wall-clock of the submit order drops). Each group still runs on ONE model. PIN_GPU is gone:
+    LEDGAR follows the same rule (its measured peaks do not fit the L40S); PIN_PACK (LEDGAR 1 per GPU) stays.
+  * proxy (allow_proxy, make_submit's default): an arm without a measurement on its own setting uses the same arm's
+    main-setting measurement x (clients per round of the job's config / of the main config); the job's own rounds
+    multiply it as for every job. Flagged 'proxy: main (<GPU>) x<f> clients/round'; make_submit.py lists them.
 """
 import argparse
 import glob
@@ -50,8 +62,10 @@ sys.path.insert(0, os.path.join(R.REPO, 'scripts', 'analysis'))
 GPUS = ['L40S', 'RTX6000']
 PACK_MEM_FACTOR = 1.3          # Yasmeen, 2026-12-21: per-arm memory = 1.3 x measured peak
 CONTEXT_GB = 1.0               # per GPU: CUDA context / driver, not counted in torch's reserved memory
-PIN_GPU = {'ledgar': 'RTX6000'}   # one LEDGAR run had 43.6 GB allocated at its OOM on a 44.4 GB L40S (job 6873370)
+PIN_GPU = {}                      # CP-10d 0042 (amendment 2026-12-23): devices by measured memory (was LEDGAR -> RTX6000)
 PIN_PACK = {'ledgar': 1}          # CP-10d 0041 (docs/STAGE_D.md amendment 2026-12-22): LEDGAR one run per GPU
+REMEASURE_FOR_L40S = ('natural_instruction',)   # CP-10d 0042 (Yasmeen): NI on the L40S only after a 0042 measurement
+MAX_WALL_DAYS = 14.0              # CP-10d 0042 (Yasmeen): make_submit refuses above 14 days expected wall-clock
 
 
 def gpu_model(name):
@@ -106,8 +120,20 @@ def peaks(smoke_files=()):
     out = {}
     for (ds, _, arm), (_, _, rows) in smoke_rows(smoke_files).items():
         for r in rows:
+            if ds in REMEASURE_FOR_L40S and not r.get('peak_phases'):   # CP-10d 0042: before the 0042 memory fixes
+                continue
             if r.get('ok') and r.get('peak_gb'):
                 out[(ds, arm)] = max(out.get((ds, arm), 0.0), float(r['peak_gb']))
+    return out
+
+
+def peak_phases(smoke_files=()):
+    """CP-10d 0042: {(dataset, arm): {phase: peak reserved GB}} from the latest attempt's STAGE_C_PEAK_MEM phases."""
+    out = {}
+    for (ds, _, arm), (_, _, rows) in smoke_rows(smoke_files).items():
+        for r in rows:
+            if r.get('ok') and r.get('peak_phases'):
+                out[(ds, arm)] = {k: v.get('peak_reserved_gb') for k, v in r['peak_phases'].items()}
     return out
 
 
@@ -117,6 +143,7 @@ def pack_for(ds, arms, model, pk, pack_conf, mem):
         return R.PACK_LLM, 'LLM: 1 per job'
     if ds in PIN_PACK:
         return PIN_PACK[ds], f'{ds}: {PIN_PACK[ds]} per job (amendment 2026-12-22)'
+    arms = [R.S4_ARMS.get(a, a) for a in arms]   # CP-10d 0042: S4 plug-in arms use the plain arm's peak
     need = [PACK_MEM_FACTOR * pk[(ds, a)] for a in arms if (ds, a) in pk]
     if len(need) < len(arms):
         return 1, 'memory unmeasured: 1 per job'
@@ -132,6 +159,25 @@ def device_pins(pk, mem):
         if PACK_MEM_FACTOR * g > mem['L40S'] - CONTEXT_GB:
             pins.setdefault(ds, 'RTX6000')
     return pins
+
+
+def fits_l40s(ds, arms, pk, mem):
+    """CP-10d 0042: every arm has a measured peak and 1.3 x peak <= the L40S's usable memory."""
+    usable = mem['L40S'] - CONTEXT_GB
+    arms = [R.S4_ARMS.get(a, a) for a in arms]   # S4 plug-in arms: the plain arm's peak (same client work)
+    return all((ds, a) in pk and PACK_MEM_FACTOR * pk[(ds, a)] <= usable for a in arms)
+
+
+_CLIENTS = {}
+
+
+def clients(rel):
+    """Clients per round (num_selected_users) of a config (mmengine, as main.py reads it)."""
+    if rel not in _CLIENTS:
+        from mmengine.config import Config
+        p = os.path.join(R.REPO, 'config', rel)
+        _CLIENTS[rel] = int(Config.fromfile(p).num_selected_users) if os.path.exists(p) else None
+    return _CLIENTS[rel]
 
 
 def measurements(smoke_files=(), run_paths=()):
@@ -175,11 +221,18 @@ def _convert(s, frm, to, ratio):
     return s * ratio if to == 'L40S' else s / ratio
 
 
-def lookup(meas, job_key, arm, model, ds, allow_proxy, ratio=None):
+def lookup(meas, job_key, arm, model, ds, allow_proxy, ratio=None, config=None):
     if arm in R.S4_ARMS:   # CP-10d 0041: block S4 arms are timed by their plain arm (same client work; server-side only)
-        s, src = lookup(meas, job_key, R.S4_ARMS[arm], model, ds, allow_proxy, ratio)
+        s, src = lookup(meas, job_key, R.S4_ARMS[arm], model, ds, allow_proxy, ratio, config)
         return s, (f'plain arm {R.S4_ARMS[arm]}: {src}' if s is not None else src)
-    return _lookup(meas, job_key, arm, model, ds, allow_proxy, ratio)
+    s, src = _lookup(meas, job_key, arm, model, ds, allow_proxy, ratio)
+    if s is not None and src.startswith('proxy: main (') and config and ds in R.MAIN:
+        # CP-10d 0042: scaled by clients per round (job config / main config); rounds multiply later
+        c_job, c_main = clients(config), clients(R.stage_c_config(ds, R.MAIN[ds], arm))
+        if c_job and c_main:
+            f = c_job / c_main
+            s, src = s * f, src.replace('proxy: main (', 'proxy: main x' + f'{f:.2f} clients/round (', 1)
+    return s, src
 
 
 def _lookup(meas, job_key, arm, model, ds, allow_proxy, ratio=None):
@@ -217,53 +270,130 @@ def hms(h):
     return (f'{d}-' if d else '') + f'{m // 60:02d}:{m % 60:02d}:00'
 
 
-def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False, pk=None):
-    """pk: {(dataset, arm): measured peak GB} (peaks()); None = no memory measurements (every non-LLM job 1 run)."""
-    runs = R.jobs(winner, check=False, blocks=blocks)
+def qos_of():
+    out = {}
+    for line in open(os.path.join(R.REPO, 'scripts', 'sbatch', 'aoraki_gpu_nodes.conf')):
+        f = line.split()
+        if f and not line.startswith('#'):
+            out[f[0]] = f[2]
+    return out
+
+
+def wall_clock(jobs, key='expected_h', slots=None):
+    """Hours until the last job ends when each QOS runs at most `slots` jobs at once, started in file order."""
+    import heapq
+    slots = slots or R.CONCURRENT_PER_QOS
+    q = qos_of()
+    per = defaultdict(list)
+    for j in jobs:
+        if j[key] is not None:          # unmeasured jobs have no hours (make_submit refuses them anyway)
+            per[q.get(j['gpu'], j['gpu'])].append(j[key])
+    res = {}
+    for qos, durs in per.items():
+        h = [0.0] * slots
+        end = 0.0
+        for d in durs:
+            t = heapq.heappop(h)
+            heapq.heappush(h, t + d)
+            end = max(end, t + d)
+        res[qos] = end
+    return res
+
+
+def _group_jobs(ds, key, seed, members, model, meas, allow_proxy, floor_unmeasured, pk, pack, mem, ratio, pinned):
+    n, pack_note = pack_for(ds, [j['arm'] for j in members], model, pk, pack, mem)
+    out = []
+    for i in range(0, len(members), n):
+        chunk = members[i:i + n]
+        rnds = max(R.rounds(j['config']) for j in chunk)
+        secs, srcs = [], []
+        for j in chunk:
+            s, src = lookup(meas, key, j['arm'], model, ds, allow_proxy, ratio=ratio, config=j['config'])
+            secs.append(s)
+            srcs.append(src)
+        ok = all(s is not None for s in secs)
+        wall_h = rnds * max(secs) / 3600.0 if ok else None
+        floor = R.min_hours(ds, rnds)
+        limit_h = (min(R.MAX_HOURS, max(floor, R.TIME_FACTOR * wall_h)) if ok
+                   else (floor if floor_unmeasured else None))
+        out.append(dict(dataset=ds, setting_key=key, seed=seed, gpu=model, rounds=rnds, runs=chunk,
+                        arms=[j['arm'] for j in chunk], configs=[j['config'] for j in chunk],
+                        blocks=sorted({j['block'] for j in chunk}), sources=srcs, s_round=secs,
+                        expected_h=wall_h, limit_h=limit_h, time=hms(limit_h) if limit_h else None,
+                        floor_only=not ok, capped=bool(ok and R.TIME_FACTOR * wall_h > R.MAX_HOURS),
+                        pack_n=n, pack_note=pack_note, pinned=pinned))
+    return out
+
+
+def balance(options, max_moves=2000):
+    """CP-10d 0042: options {unit: {model: [jobs]}} (one model = fixed). Returns {unit: model} minimising the overall
+    expected wall-clock (max over QOS of wall_clock of order_cheapest(all jobs)): largest units first onto the model
+    whose QOS load (expected hours / slots) ends lower, then single-unit moves while the simulated wall-clock drops."""
+    q = qos_of()
+
+    def tot(js):
+        return sum(j['expected_h'] or 0.0 for j in js)
+    assign, load = {}, defaultdict(float)
+    for u in sorted(options, key=lambda u: (-max(tot(v) for v in options[u].values()), u)):
+        best = min(options[u], key=lambda m: (max([load[q.get(x, x)] for x in options[u]] +
+                                                   [load[q.get(m, m)] + tot(options[u][m]) / R.CONCURRENT_PER_QOS]),
+                                              load[q.get(m, m)], m))
+        assign[u] = best
+        load[q.get(best, best)] += tot(options[u][best]) / R.CONCURRENT_PER_QOS
+
+    def wall(a):
+        w = wall_clock(order_cheapest([j for u, m in a.items() for j in options[u][m]]))
+        return max(w.values()) if w else 0.0
+    cur = wall(assign)
+    flex = sorted((u for u in options if len(options[u]) > 1),
+                  key=lambda u: -max(tot(v) for v in options[u].values()))
+    moves, improved = 0, True
+    while improved and moves < max_moves:
+        improved = False
+        for u in flex:
+            for m in options[u]:
+                if m == assign[u]:
+                    continue
+                old = assign[u]
+                assign[u] = m
+                w = wall(assign)
+                moves += 1
+                if w < cur - 1e-9:
+                    cur, improved = w, True
+                    break
+                assign[u] = old
+            if moves >= max_moves:
+                break
+    return assign
+
+
+def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False, pk=None,
+          exclude=()):
+    """pk: {(dataset, arm): measured peak GB} (peaks()); None = no memory measurements (every non-LLM job 1 run, every
+    group on the RTX PRO 6000). exclude: {(block, dataset)} left out (make_submit's what-to-cut table)."""
+    runs = [j for j in R.jobs(winner, check=False, blocks=blocks) if (j['block'], j['dataset']) not in set(exclude)]
     groups = defaultdict(list)
     for j in runs:
         # CP-10d 0041: block S4 runs are their own jobs (same group, so the same device model as the plain arms), so
-        # the plan without S4 is unchanged and S4's GPU-hours are separate
+        # S4's GPU-hours are separate
         groups[(j['dataset'], j['setting_key'], j['seed'], j['block'] == 'S4')].append(j)
-    # device model per (dataset, setting, seed): alternating within each dataset over ALL pre-registered groups, so a
-    # group gets the same model whichever blocks are planned
-    every = sorted({(j['dataset'], j['setting_key'], j['seed'])
-                    for j in R.jobs(winner, check=False, blocks=('P', 'S1', 'S2', 'S3', 'S4'))})
-    alt, cnt = {}, defaultdict(int)
-    for g in every:
-        alt[g] = GPUS[cnt[g[0]] % 2]
-        cnt[g[0]] += 1
     pack = max_pack()
     mem = gpu_mem_gb()
     pk = pk or {}
-    pins = device_pins(pk, mem)
     ratio = gpu_ratio(meas)[0]
-    jobs = []
-    per_ds_count = defaultdict(int)
-    for (ds, key, seed, s4) in sorted(groups):
-        model = pins.get(ds) or alt[(ds, key, seed)]   # half / half within each dataset, unless pinned
-        members = sorted(groups[(ds, key, seed, s4)], key=lambda j: j['arm'])
-        n, pack_note = pack_for(ds, [j['arm'] for j in members], model, pk, pack, mem)
-        for i in range(0, len(members), n):
-            chunk = members[i:i + n]
-            rnds = max(R.rounds(j['config']) for j in chunk)
-            secs, srcs = [], []
-            for j in chunk:
-                s, src = lookup(meas, key, j['arm'], model, ds, allow_proxy, ratio=ratio)
-                secs.append(s)
-                srcs.append(src)
-            ok = all(s is not None for s in secs)
-            wall_h = rnds * max(secs) / 3600.0 if ok else None
-            floor = R.min_hours(ds, rnds)
-            limit_h = (min(R.MAX_HOURS, max(floor, R.TIME_FACTOR * wall_h)) if ok
-                       else (floor if floor_unmeasured else None))
-            jobs.append(dict(dataset=ds, setting_key=key, seed=seed, gpu=model, rounds=rnds, runs=chunk,
-                             arms=[j['arm'] for j in chunk], configs=[j['config'] for j in chunk],
-                             blocks=sorted({j['block'] for j in chunk}), sources=srcs, s_round=secs,
-                             expected_h=wall_h, limit_h=limit_h, time=hms(limit_h) if limit_h else None,
-                             floor_only=not ok, capped=bool(ok and R.TIME_FACTOR * wall_h > R.MAX_HOURS),
-                             pack_n=n, pack_note=pack_note, pinned=ds in pins))
-    return order_cheapest(jobs)
+    units = defaultdict(list)
+    for g in groups:
+        units[g[:3]].append(g)
+    options = {}
+    for u, gs in units.items():
+        ds = u[0]
+        arms = sorted({j['arm'] for g in gs for j in groups[g]})
+        models = [PIN_GPU[ds]] if ds in PIN_GPU else (GPUS if fits_l40s(ds, arms, pk, mem) else ['RTX6000'])
+        options[u] = {m: [x for g in sorted(gs) for x in _group_jobs(
+            ds, u[1], u[2], sorted(groups[g], key=lambda j: j['arm']), m, meas, allow_proxy, floor_unmeasured, pk,
+            pack, mem, ratio, pinned=len(models) == 1)] for m in models}
+    assign = balance(options)
+    return order_cheapest([j for u in sorted(options) for j in options[u][assign[u]]])
 
 
 def order_cheapest(jobs):
@@ -303,6 +433,11 @@ def summary(jobs, out=print):
     for k in sorted(b):
         a = b[k]
         out(f'| {k} | {a[0]} | {a[1]} | {a[2]:.1f} | {a[3]:.1f} | {a[4]} |')
+    out('\n| block | device | jobs | runs | expected GPU-h | reserved GPU-h |\n|---|---|---|---|---|---|')
+    bg = agg(lambda j: ('+'.join(j['blocks']), j['gpu']))
+    for k in sorted(bg):
+        a = bg[k]
+        out(f'| {k[0]} | {k[1]} | {a[0]} | {a[1]} | {a[2]:.1f} | {a[3]:.1f} |')
     g = agg(lambda j: j['gpu'])
     out('\n' + '; '.join(f'{k}: {v[0]} jobs, {v[2]:.1f} expected / {v[3]:.1f} reserved GPU-h' for k, v in sorted(g.items())))
     if t[4]:

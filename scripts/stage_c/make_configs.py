@@ -119,7 +119,10 @@ def base_yaml(ds):
                 "lora_layer: 24   # checked against the model's layer count at setup (utils/model_ext.py)\n"
                 "heterogeneous_group0_lora: 12\nheterogeneous_group1_lora: 18\nheterogeneous_group2_lora: 24\n"
                 f"layer_prob: {_list(BONE24)}\nfim_every_iter: 2\nfim_prior_epoch: 1\n"
-                "stage_c_gen_batch: 32   # generation batch for ROUGE-L (greedy, 128 new tokens, left padding; utils/eval_ext.py)\n")
+                "stage_c_gen_batch: 32   # generation batch for ROUGE-L (greedy, 128 new tokens, left padding; utils/eval_ext.py)\n"
+                "stage_c_eval_micro: 8   # CP-10d 0042 (docs/STAGE_D.md, amendment 2026-12-23): each batch of 32 runs "
+                "through the model\n# in chunks of 8 rows with the batch's own padding (lower evaluation peak memory; "
+                "results identical, tests/test_cp10d_0042.py)\n")
         stats = "prism_eval_stats: false\n"
     shared = SHARED
     if ds in LLM:   # CP-10d 0041, docs/STAGE_D.md amendment 2026-12-22 (Yasmeen): NI / Dolly test schedule

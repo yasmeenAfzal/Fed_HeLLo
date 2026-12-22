@@ -40,7 +40,7 @@ from utils.prism_log import RunLogger
 from utils.prism_eval import prism_eval
 from utils import fedhera_port as fh
 from test import test_vit
-from utils.mem import on_copy
+from utils.mem import on_copy, TRACK as MEM_TRACK, free_between_phases   # CP-10d 0042: per-phase memory
 from .ffm_fedavg_depthffm_fim import vit_collate_fn
 from .ffm_prism import (_cfg, _args_dict, _load_partition_with_holdout, LocalUpdateExactFreeze, VAL_HOLDOUT_SEED)
 
@@ -212,6 +212,8 @@ def ffm_fedhera(args):
             drift.keys, drift.layers = keys, sorted(set(j for j, _ in keys))
             oracle_start = copy.deepcopy(global_net())
         dense_before = {k: v.clone() for k, v in dense.items()}
+        MEM_TRACK.start_round()
+        MEM_TRACK.begin('train')
         t2 = time.time()
         deltas, weights, losses, head_updates, ranks, lambdas = [], [], [], [], [], []
         bytes_up = bytes_down = bytes_down_theirs = 0
@@ -295,7 +297,9 @@ def ffm_fedhera(args):
                 head_updates.append((n_true[i], {k: msd[k].detach().cpu() - head_state[k] for k in head_keys
                                                  if 'modules_to_save' in k}))
             del model
+            MEM_TRACK.client()
         times['train'] = time.time() - t2
+        MEM_TRACK.end('train')
 
         # ------------------------------------------------------------------ server
         t3 = time.time()
@@ -335,6 +339,8 @@ def ffm_fedhera(args):
                                                           for k in keys})
 
         # ------------------------------------------------------------------ evaluation (as every arm)
+        free_between_phases()
+        MEM_TRACK.begin('eval')
         t4 = time.time()
         net = global_net()
         net.eval()
@@ -367,12 +373,14 @@ def ffm_fedhera(args):
             best_test_acc = test_acc
             metric_keys['Accuracy'] = 1
         times['eval'] = time.time() - t4
+        MEM_TRACK.end('eval')
         times['round'] = time.time() - t0
         train_loss = float(np.mean(losses)) if losses else float('nan')
         by_tier = {}
         for r in ranks:
             by_tier.setdefault(str(r['tier']), []).append(r)
         log.append('rounds.jsonl', {
+            'mem': MEM_TRACK.take(),
             'round': t, 'selected': [int(i) for i in selected], 'lr': args.local_lr, 'train_loss': train_loss,
             'bytes_up': int(bytes_up), 'bytes_down': int(bytes_down), 'bytes_down_fedhera_accounting': float(bytes_down_theirs),
             'fedhera_agg': fcfg['fedhera_agg'], 'tiers': fcfg['fedhera_tiers'],

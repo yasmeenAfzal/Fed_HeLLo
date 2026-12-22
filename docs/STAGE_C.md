@@ -168,6 +168,19 @@ each run's half (LEDGAR: half B), one run per GPU (5th argument of submit_smoke_
 job per (half, dataset). `--remeasure-memory` adds the passed non-LLM runs whose attempt logged no peak (all runs
 before 0040), so that Stage D can pack them; without it they run one per job in Stage D.
 
+## Memory (CP-10d 0042; docs/STAGE_D.md amendment 2026-12-23)
+
+| failure / question | cause | fix (results unchanged) | test (CPU, no mocks; tests/test_cp10d_0042.py) |
+|---|---|---|---|
+| LEDGAR fedplora OOM on the RTX PRO 6000, alone (92.85 GiB allocated) | not accumulation: each of the 16 parallel rank-1 adapters per module saves its own activations for backward (half-precision copy of dropout_i(x) + mask), trained or not: +0.48 GB per sample over a plain rank-16 LoRA (saved-tensor bytes, BERT-base dims, 512 tokens, CPU bf16), about +62 GB at batch 128 | ffm_rankhet.plora_recompute: the adapter loop (peft 0.10.0, verbatim) under non-reentrant checkpointing, RNG preserved: the same autograd graph, saved tensors recomputed | bitwise equal losses, parameters, RNG over 4 AdamW steps with dropout (fp32 and autocast); saved bytes <= plain LoRA |
+| NI fedhera_m2 OOM on the L40S (40.2 GiB allocated) | phase not visible in the old logs (no per-phase record) | per-phase peaks logged; caches freed between train and eval; LLM evaluation in chunks of 8 rows (`stage_c_eval_micro`); NI runs on the RTX PRO 6000 until re-measured | chunked == unchunked texts and both ROUGE-L (3 arms x NI / Dolly); GPU check in the re-smoke (`stage_c_eval_compare`, first 256 prompts) |
+| does memory accumulate across clients / rounds? | checked for every LEDGAR, Dolly and NI arm | none found (no change needed) | live tensor bytes after each client and evaluation, 3 rounds, every arm; a deliberate leak (one model copy kept per client) fails the same check |
+| LEDGAR peaks 50-58 GB for BERT-base | expected to be the training step itself (batch 128 x 512 tokens, every layer in the backward; a plain LoRA saves 0.67 GB per sample on the CPU count), not the evaluation; the re-smoke's per-phase record will show it | none without changing the training batch (frozen); the eval batch is test.py's (original code) and is not the peak | |
+
+Re-smoke for the new peaks: `python scripts/stage_c/smoke.py memory --write scripts/stage_c/memory_resmoke.sh` (every
+LEDGAR, Dolly and NI arm, RTX PRO 6000, one run per GPU, 24 h); smoke.json then carries `peak_phases`,
+`alloc_after_client_gb` and `eval_compare_equal`.
+
 ## LLM evaluation cost (CP-10d 0040; ADOPTED in CP-10d 0041, docs/STAGE_D.md amendment 2026-12-22)
 
 Measured in the smoke (`python scripts/stage_c/smoke.py costs`): the smoke evaluates the full test set in round 3

@@ -41,6 +41,11 @@ import make_configs as mc  # noqa: E402
 
 SMOKE_ROUNDS = 3
 LLM_EVAL = "prism_eval_schedule = 'sparse'\nprism_eval_test_every = 1000000\nprism_eval_test_last = 1\n"
+# CP-10d 0042: the GPU check of the chunked LLM evaluation (utils/eval_ext.py): the smoke's test evaluation also runs
+# the unchunked pass on the first 256 prompts and must give identical texts and metrics (check_one fails the run otherwise)
+LLM_EVAL += "stage_c_eval_compare = 256\n"   # first 256 test prompts (8 batches of 32)
+MEMORY_RESMOKE_DS = ('ledgar', 'dolly15k', 'natural_instruction')   # CP-10d 0042: re-measure peaks / phases
+MEMORY_RESMOKE_MAX = 11   # runs per re-smoke job (one at a time, 24 h): LEDGAR's 22 arms in two jobs
 SMOKE_DIR = os.path.join(REPO, 'config', 'experiments', 'stage_c_smoke')
 SC = os.path.join(REPO, 'config', 'experiments', 'stage_c')
 
@@ -263,6 +268,8 @@ def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=N
     if pk:
         row.update(peak_gb=pk.get('peak_reserved_gb'), peak_alloc_gb=pk.get('peak_alloc_gb'),
                    gpu_total_gb=pk.get('total_gb'), peak_gpu=pk.get('gpu'))
+        if pk.get('phases'):   # CP-10d 0042: per-phase peaks (train / eval / generate / teacher_forced)
+            row['peak_phases'] = pk['phases']
     if d is None:
         row['error'] = 'no run directory'
         return row
@@ -290,6 +297,18 @@ def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=N
             row['s_round_source'] = 'last round (full test)' if llm else 'median of rounds'
         good = (len(rounds) == n_r and len(ev) == n_r and bool(accs) and accs[-1] is not None and
                 all(math.isfinite(a) and 0 <= a <= 1 for a in tested) and (llm or len(tested) == n_r))
+        cmp_ = [(e.get('test_extra') or {}).get('eval_compare') for e in ev]
+        cmp_ = [c for c in cmp_ if c]
+        if cmp_:   # CP-10d 0042: chunked vs unchunked LLM evaluation on the GPU
+            row['eval_compare'] = cmp_[-1]
+            row['eval_compare_equal'] = all(c.get('texts_equal') and c.get('rougeL_gen_equal') and
+                                            c.get('rougeL_tf_equal') for c in cmp_)
+            if not row['eval_compare_equal']:
+                good = False
+                row['error'] = 'chunked evaluation differs from the unchunked one (eval_compare)'
+        mems = [r.get('mem') for r in rounds if r.get('mem')]
+        if mems:
+            row['alloc_after_client_gb'] = [m.get('alloc_after_client_gb') for m in mems]
     else:
         lines = open(os.path.join(d, 'exp_log.txt')).read().splitlines() if os.path.exists(
             os.path.join(d, 'exp_log.txt')) else []
@@ -301,14 +320,31 @@ def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=N
             row['s_round_full'] = wall / rounds
             row['s_round_source'] = 'wall / rounds (includes loading)'
     row['ok'] = bool(good)
-    if not good:
+    if not good and 'error' not in row:
         row['error'] = 'incomplete or invalid metric'
     return row
 
 
+def memory_resmoke_lines(datasets=MEMORY_RESMOKE_DS):
+    """CP-10d 0042: one memory re-smoke of every arm of these datasets on the RTX PRO 6000, one run per GPU, 24 h:
+    lines per (half, dataset) of at most MEMORY_RESMOKE_MAX runs (a half only selects arms; the GPU argument places
+    the job)."""
+    by = {}
+    for ds, _, arm, h in plan():
+        if ds in datasets:
+            by.setdefault((h, ds), []).append(f'{ds}:{arm}')
+    out = []
+    for (h, ds), v in sorted(by.items(), key=lambda x: (x[0][1], x[0][0])):
+        n = -(-len(v) // MEMORY_RESMOKE_MAX)          # at most MEMORY_RESMOKE_MAX runs per 24 h job
+        k = -(-len(v) // n)
+        out += [f'bash scripts/stage_c/submit_smoke_half.sh {h} RTX6000 {SMOKE_TIME_LLM} {",".join(v[i:i + k])} '
+                f'{RESUBMIT_PACK}' for i in range(0, len(v), k)]
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['plan', 'write', 'check', 'failed', 'merge', 'costs'])
+    ap.add_argument('cmd', choices=['plan', 'write', 'check', 'failed', 'merge', 'costs', 'memory'])
     ap.add_argument('--smoke', help='costs: merged smoke.json (default <log-root>/stage_c_smoke_merged.json)')
     ap.add_argument('--only', help='ds:arm,ds:arm: only these runs (plan, check)')
     ap.add_argument('--write', help='failed: write the resubmit lines to this file')
@@ -336,6 +372,14 @@ def main(argv=None):
         if extra:
             print(f'== also rerun {len(extra)} passed run(s) without a logged peak memory (--remeasure-memory)')
         lines = resubmit_lines(st, extra)
+        if a.write:
+            with open(a.write, 'w') as f:
+                f.write(''.join(x + '\n' for x in lines))
+            print(f'== wrote {len(lines)} line(s) to {a.write}')
+        print('\n'.join(lines))
+        return 0
+    if a.cmd == 'memory':   # CP-10d 0042: memory re-smoke of LEDGAR, Dolly and NI (all arms, RTX PRO 6000, 1 per GPU)
+        lines = memory_resmoke_lines()
         if a.write:
             with open(a.write, 'w') as f:
                 f.write(''.join(x + '\n' for x in lines))

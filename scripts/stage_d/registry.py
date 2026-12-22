@@ -40,6 +40,10 @@ S3_ARMS = ['fedhello_original', 'fedhello_fixed']
 S4_DATASETS = list(mc.S4_DATASETS)
 S4_ARMS = dict(mc.S4_ARMS)              # {plug-in arm: plain arm}
 S4_SEEDS = [10, 11, 12]
+# CP-10d 0042 (amendment 2026-12-23, compute budget, no results seen): S1 (the other settings) only on CIFAR-100 and
+# DomainNet-121, all their non-main settings, seeds 10-12
+S1_DATASETS = ['cifar100', 'domainnet121']
+S1_SEEDS = [10, 11, 12]
 
 MARGIN, ALPHA = 0.010, 0.05            # same bar as CP-10 (docs/PRISM.md); metric scale 0-1 for every dataset
 TIME_FACTOR = 2.0                      # time limit = max(4 h, 2 x measured s/round x rounds), capped at 7 days
@@ -147,14 +151,13 @@ def jobs(winner, check=True, blocks=('P', 'S1', 'S2', 'S3')):
                 if a.endswith('_original') and ds not in mc.ORIGINAL_OK:
                     continue
                 add('S2', ds, _setting_key_sc(ds, main), stage_c_config(ds, main, a), a, SEEDS_FULL)
-        if 'S1' in blocks:
+        if 'S1' in blocks and ds in S1_DATASETS:
             for split in mc.DATASETS[ds]['splits']:
                 for roc in mc.ROC:
                     setting = f'{split}_{roc}'
                     if setting == main:
                         continue
-                    seeds = SEEDS_SHORT if (ds in mc.LLM or rounds(stage_c_config(ds, setting, winner)) >= 500) \
-                        else SEEDS_FULL
+                    seeds = S1_SEEDS
                     for a in arms:
                         add('S1', ds, _setting_key_sc(ds, setting), stage_c_config(ds, setting, a), a, seeds)
     if 'S4' in blocks:

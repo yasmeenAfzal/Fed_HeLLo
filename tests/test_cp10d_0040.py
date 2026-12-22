@@ -367,8 +367,11 @@ def test_pack_from_measured_peak_and_pins():
     assert P.pack_for('cifar100', ['a', 'big'], 'RTX6000', pk, pack, mem)[0] == 2
     assert P.pack_for('cifar100', ['a', 'zzz'], 'RTX6000', pk, pack, mem) == (1, 'memory unmeasured: 1 per job')
     assert P.pack_for('dolly15k', ['a'], 'RTX6000', pk, pack, mem)[0] == 1
-    assert P.device_pins(pk, mem) == {'ledgar': 'RTX6000'}
-    assert P.device_pins({('domainnet121', 'x'): 35.0}, mem) == {'ledgar': 'RTX6000', 'domainnet121': 'RTX6000'}
+    # CP-10d 0042 (amendment 2026-12-23): devices by memory instead of pins: L40S only if every arm fits
+    assert P.PIN_GPU == {}
+    assert P.fits_l40s('cifar100', ['a', 'b', 'big'], pk, mem)
+    assert not P.fits_l40s('domainnet121', ['x'], {('domainnet121', 'x'): 35.0}, mem)      # 1.3 x 35 > 44
+    assert not P.fits_l40s('cifar100', ['a', 'zzz'], pk, mem)                             # unmeasured
 
 
 # ------------------------------------------------------------------ item 4: latest attempt only
@@ -545,7 +548,8 @@ def test_times_converted_between_gpu_models():
     for j in R.jobs('fedprism', check=False):
         m[(j['setting_key'], j['arm'], 'RTX6000')] = (36.0, 'test')
     m[('confirm_main', 'zz', 'L40S')], m[('confirm_main', 'zz', 'RTX6000')] = (15.0, 't'), (10.0, 't')
-    jobs = P.build('fedprism', m)
+    pk = {(j['dataset'], j['arm']): 5.0 for j in R.jobs('fedprism', check=False)}   # CP-10d 0042: all fit the L40S
+    jobs = P.build('fedprism', m, pk=pk)
     l40 = [j for j in jobs if j['gpu'] == 'L40S']
     assert l40 and all(s == pytest.approx(54.0) for j in l40 for s in j['s_round'])
     j = l40[0]
@@ -556,7 +560,7 @@ def test_times_converted_between_gpu_models():
     assert any('= 1.500 (median of 1' in x for x in lines) and any(x.startswith('  converted to L40S:') for x in lines)
     lines = []
     m2 = {k: v for k, v in m.items() if k[1] != 'zz'}
-    assert not MS.conversion_report(P.build('fedprism', m2), m2, out=lines.append)   # no ratio: refused
+    assert not MS.conversion_report(P.build('fedprism', m2, pk=pk), m2, out=lines.append)   # no ratio: refused
 
 
 # ------------------------------------------------------------------ CP-10d 0041: block S4 (PRISM as a plug-in)

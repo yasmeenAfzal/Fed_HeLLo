@@ -18,6 +18,8 @@ layer_prob: [1/18, 1/18, 1/18, 1/18, 1/18, 1/18, 1/27, 1/27, 1/27, 1/27, 1/54, 1
 fim_every_iter: 2
 fim_prior_epoch: 1
 stage_c_gen_batch: 32   # generation batch for ROUGE-L (greedy, 128 new tokens, left padding; utils/eval_ext.py)
+stage_c_eval_micro: 8   # CP-10d 0042 (docs/STAGE_D.md, amendment 2026-12-23): each batch of 32 runs through the model
+# in chunks of 8 rows with the batch's own padding (lower evaluation peak memory; results identical, tests/test_cp10d_0042.py)
 tau: 1
 optimizer: adamw
 local_momentum: 0.5

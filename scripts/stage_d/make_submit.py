@@ -1,7 +1,7 @@
 """Write the Stage D submit file(s) (CP-10d 0036, rules of 0037): every line
   bash scripts/stage_d/submit_job.sh <GPU> <TIME> <job> <seed> <configs> <arms>
 in the planner's order: cheapest datasets first (reserved GPU-hours), within a dataset P, S2, S1, S3; groups
-(dataset, setting, seed) alternate L40S / RTX PRO 6000 within each dataset.
+(dataset, setting, seed) run on ONE device model each (CP-10d 0042: chosen by memory and balanced, see below).
 TIME = max(4 h, 2 x measured smoke seconds per round x rounds), capped at 7 days. The smoke measures each (dataset,
 arm) on the dataset's main setting; other settings of that dataset use it (flagged 'proxy: main'); S3 uses the CIFAR
 CP-10 confirmation runs (--runs log/). Incomplete runs are never used. An unmeasured job stops the whole file.
@@ -11,12 +11,17 @@ With a per-user submit limit N (--max-submit N, from `sacctmgr show assoc user=$
 waves scripts/stage_d/submit_wave_01.sh, ... of at most N lines each, cheapest datasets first; submit a wave when the
 previous one has left the queue.
 Refuses unless B4 is final and docs/STAGE_D.md / registry.py match their frozen hashes.
+CP-10d 0042 (docs/STAGE_D.md, amendment 2026-12-23): groups go to the L40S or the RTX PRO 6000 by measured memory and
+are balanced to minimise the expected wall-clock (plan.balance); prints GPU-hours per device model and per block,
+the expected wall-clock per QOS and overall, every job that uses a proxy time; refuses (exit 5) if the overall
+expected wall-clock exceeds 14 days (plan.MAX_WALL_DAYS) and prints what would need cutting: per (block, dataset)
+the runs, GPU-hours and the overall wall-clock without it, and the smallest cut in the order S4, S3, S1, S2 (largest
+segment first within a block) that reaches 14 days. P is never proposed for cutting. It chooses nothing for you.
 
   python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs log/ [--max-submit N]
 """
 import argparse
 import glob
-import heapq
 import os
 import sys
 from collections import defaultdict
@@ -49,21 +54,59 @@ def line_of(i, j):
 
 def wall_clock(jobs, key='expected_h', slots=R.CONCURRENT_PER_QOS):
     """Hours until the last job ends when each QOS runs at most `slots` jobs at once, started in file order."""
-    q = qos_of()
-    per = defaultdict(list)
+    return P.wall_clock(jobs, key, slots)
+
+
+def overall_days(jobs):
+    w = wall_clock(jobs)
+    return max(w.values()) / 24.0 if w else 0.0
+
+
+def proxy_report(jobs, out=print):
+    """CP-10d 0042: every job with a proxy time (the arm's main-setting measurement, scaled by clients per round)."""
+    rows = [(j['dataset'], j['setting_key'], j['seed'], j['gpu'], a, src) for j in jobs
+            for a, src in zip(j['arms'], j['sources']) if 'proxy: main' in src]
+    out(f'\nproxy times (main-setting measurement x clients/round, x the job rounds): {len(rows)} runs in '
+        f'{len({r[:4] for r in rows})} jobs')
+    by = defaultdict(list)
+    for ds, key, seed, g, a, src in rows:
+        by[(ds, key, g, src.split(' (')[0])].append((seed, a))
+    for (ds, key, g, kind), v in sorted(by.items()):
+        out(f'  {key} on {g}: {kind}: {len(v)} runs (arms {", ".join(sorted({a for _, a in v}))}; '
+            f'seeds {", ".join(str(x) for x in sorted({s_ for s_, _ in v}))})')
+
+
+CUT_ORDER = ('S4', 'S3', 'S1', 'S2')   # never P
+
+
+def cut_report(build_fn, jobs, out=print):
+    """CP-10d 0042: what would need cutting to reach MAX_WALL_DAYS. build_fn(exclude) -> jobs."""
+    seg = defaultdict(lambda: [0, 0.0])
     for j in jobs:
-        if j[key] is not None:          # unmeasured jobs have no hours (make_submit refuses them anyway)
-            per[q.get(j['gpu'], j['gpu'])].append(j[key])
-    res = {}
-    for qos, durs in per.items():
-        h = [0.0] * slots
-        end = 0.0
-        for d in durs:
-            t = heapq.heappop(h)
-            heapq.heappush(h, t + d)
-            end = max(end, t + d)
-        res[qos] = end
-    return res
+        for b in j['blocks']:
+            seg[(b, j['dataset'])][0] += len([r for r in j['runs'] if r['block'] == b])
+            seg[(b, j['dataset'])][1] += (j['expected_h'] or 0.0) * sum(1 for r in j['runs'] if r['block'] == b) \
+                / len(j['runs'])
+    out(f'\nwhat would need cutting (target <= {P.MAX_WALL_DAYS:g} days expected wall-clock; nothing is cut here):')
+    out('| block | dataset | runs | expected GPU-h | overall wall-clock without it (days) |')
+    out('|---|---|---|---|---|')
+    for k in sorted(seg, key=lambda k: (('P', 'S1', 'S2', 'S3', 'S4').index(k[0]), -seg[k][1], k[1])):
+        w = overall_days(build_fn({k}))
+        out(f'| {k[0]} | {k[1]} | {seg[k][0]} | {seg[k][1]:.1f} | {w:.1f} |')
+    cut, days = [], overall_days(jobs)
+    for b in CUT_ORDER:
+        for k in sorted((k for k in seg if k[0] == b), key=lambda k: -seg[k][1]):
+            if days <= P.MAX_WALL_DAYS:
+                break
+            cut.append(k)
+            days = overall_days(build_fn(set(cut)))
+    if days <= P.MAX_WALL_DAYS:
+        out(f'smallest cut in the order {", ".join(CUT_ORDER)} (largest first) reaching {days:.1f} days: '
+            + ', '.join(f'{b} {d}' for b, d in cut))
+    else:
+        out(f'!! even without every S block the expected wall-clock is {days:.1f} days: P alone exceeds '
+            f'{P.MAX_WALL_DAYS:g} days')
+    return cut
 
 
 def report(jobs, out=print):
@@ -90,7 +133,7 @@ def report(jobs, out=print):
                                                                                    for j in jobs) else ''))
 
 
-def memory_report(jobs, pk, out=print):
+def memory_report(jobs, pk, out=print, phases=None):
     """CP-10d 0040: per dataset, the device pin, the measured peaks (latest smoke attempt) and the packs chosen."""
     mem = P.gpu_mem_gb()
     out(f'\nmemory packing ({P.PACK_MEM_FACTOR} x measured peak reserved GB; usable = GPU GB - {P.CONTEXT_GB}: '
@@ -107,6 +150,18 @@ def memory_report(jobs, pk, out=print):
         out(f"| {ds} | {'/'.join(sorted({j['gpu'] for j in dj}))}{' (pinned)' if dj[0].get('pinned') else ''} | "
             f"{(f'{min(got):.1f}-{max(got):.1f}' if got else '-')} ({len(got)}/{len(arms)}) | "
             + ', '.join(f'{g} x{n}: {c}' for (g, n), c in sorted(packs.items())) + ' |')
+    if phases is not None:   # CP-10d 0042: per (dataset, arm) of LEDGAR / Dolly / NI: peak, phases, L40S fit
+        usable = mem['L40S'] - P.CONTEXT_GB
+        out(f'\nper-arm peaks (latest smoke attempt; fits the L40S if {P.PACK_MEM_FACTOR} x peak <= {usable:.1f} GB):')
+        out('| dataset | arm | peak GB | train | eval | generate | teacher_forced | L40S |')
+        out('|---|---|---|---|---|---|---|---|')
+        for ds in ('ledgar', 'dolly15k', 'natural_instruction'):
+            for a_ in sorted({a for j in jobs if j['dataset'] == ds for a in j['arms']}):
+                g, ph = pk.get((ds, a_)), phases.get((ds, a_), {})
+                f = lambda v: '-' if v is None else f'{v:.1f}'   # noqa: E731
+                fit = 'no measurement' if g is None else ('yes' if P.PACK_MEM_FACTOR * g <= usable else 'no')
+                out(f"| {ds} | {a_} | {f(g)} | {f(ph.get('train'))} | {f(ph.get('eval'))} | "
+                    f"{f(ph.get('generate'))} | {f(ph.get('teacher_forced'))} | {fit} |")
     for ds, arm in (('ledgar', None), ('cifar100', 'fedplora')):
         sel = sorted((a, g) for (d, a), g in pk.items() if d == ds and (arm is None or a == arm))
         if sel:
@@ -182,13 +237,18 @@ def main(argv=None):
     smoke = [f for pat in a.smoke for f in glob.glob(pat)]
     pk = P.peaks(smoke)
     meas = P.measurements(smoke, a.runs)
-    jobs = P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk)
-    s4 = P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=('S4',))
-    s4_report(s4, a.include_s4)
-    if a.include_s4:
-        jobs = P.order_cheapest(jobs + s4)
+    blocks = ('P', 'S1', 'S2', 'S3') + (('S4',) if a.include_s4 else ())
+
+    def build_fn(exclude=()):
+        return P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=blocks, exclude=exclude)
+    jobs = build_fn()
+    # CP-10d 0042: S4 is placed together with the other blocks (one build) when included, so its groups keep one model
+    s4_all = jobs if a.include_s4 else P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk,
+                                               blocks=('P', 'S1', 'S2', 'S3', 'S4'))
+    s4_report([j for j in s4_all if j['blocks'] == ['S4']], a.include_s4)
     report(jobs)
-    memory_report(jobs, pk)
+    memory_report(jobs, pk, phases=P.peak_phases(smoke))
+    proxy_report(jobs)
     if not conversion_report(jobs, meas):
         print('!! some jobs use a time measured on the other device model, and no (setting, arm) was measured on both '
               'models, so it cannot be converted: no submit file written. Pass --runs log/ (CP-10 confirmation runs).')
@@ -199,6 +259,12 @@ def main(argv=None):
         print(f'!! {len(un)} jobs have no measurement (e.g. {ex[:3]}): no submit file written. '
               'Run the smoke (bash scripts/stage_c/smoke_submit_all.sh) and pass --smoke / --runs.')
         return 4
+    days = overall_days(jobs)
+    if days > P.MAX_WALL_DAYS:
+        print(f'!! overall expected wall-clock {days:.1f} days > {P.MAX_WALL_DAYS:g} days: no submit file written')
+        cut_report(build_fn, jobs)
+        return 5
+    print(f'overall expected wall-clock {days:.1f} days <= {P.MAX_WALL_DAYS:g} days')
     for old in glob.glob(os.path.join(OUT_DIR, 'submit_wave_*.sh')) + [OUT]:
         if os.path.exists(old):
             os.remove(old)
