@@ -34,6 +34,12 @@ S2_ARMS = ['fedhello_fixed', 'straggler', 'exclusive', 'flexlora', 'flora', 'fle
 # SECONDARY S3: the CIFAR-100 CP-10 settings (budget 3/6/12, k = 5, 500 rounds), confirmation-style configs
 S3_SETTINGS = ['staged_budget_3_6_12', 'staged_k5', 'staged_r500']   # = confirm_* configs, own folders
 S3_ARMS = ['fedhello_original', 'fedhello_fixed']
+# SECONDARY S4 (CP-10d 0041, amendment 2026-12-22): "PRISM as a plug-in", OPT-IN (blocks must name 'S4'):
+# X + PRISM server aggregation vs plain X, on the main settings of the classification datasets, seeds 10-12. The plain
+# arms are already runs of P (hetlora) and S2 (flexlora); S4 adds only the +PRISM arms.
+S4_DATASETS = list(mc.S4_DATASETS)
+S4_ARMS = dict(mc.S4_ARMS)              # {plug-in arm: plain arm}
+S4_SEEDS = [10, 11, 12]
 
 MARGIN, ALPHA = 0.010, 0.05            # same bar as CP-10 (docs/PRISM.md); metric scale 0-1 for every dataset
 TIME_FACTOR = 2.0                      # time limit = max(4 h, 2 x measured s/round x rounds), capped at 7 days
@@ -151,6 +157,10 @@ def jobs(winner, check=True, blocks=('P', 'S1', 'S2', 'S3')):
                         else SEEDS_FULL
                     for a in arms:
                         add('S1', ds, _setting_key_sc(ds, setting), stage_c_config(ds, setting, a), a, seeds)
+    if 'S4' in blocks:
+        for ds in S4_DATASETS:
+            for a in S4_ARMS:
+                add('S4', ds, _setting_key_sc(ds, MAIN[ds]), stage_c_config(ds, MAIN[ds], a), a, S4_SEEDS)
     if 'S3' in blocks:
         for st in S3_SETTINGS:
             seeds = SEEDS_SHORT if rounds(cp10_config(st, 'fedprism')) >= 500 else SEEDS_FULL

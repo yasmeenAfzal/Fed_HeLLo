@@ -269,12 +269,13 @@ def test_family_rows_on_real_runs(env, tmp_path):
 
 # ------------------------------------------------------------------ CP-10d 0036: B4 recorded, the one submit script
 def test_b4_recorded_fedhera_prism():
-    rec, why = R.read_b4()
-    assert rec is None and 'provisional' in why          # CP-10d 0037: Stage D waits for the full-pool check
     rec, why = R.read_b4(require_final=False)
     assert rec is not None, why
-    assert rec['winner'] == 'fedhera_prismagg_m2' and R.missing_configs(rec['winner']) == []
-    assert rec['status'] == 'provisional' and 'gain over fedhera_m2 is > 0' in rec['full_pool_rule']
+    if rec['status'] == 'provisional':                    # CP-10d 0037: Stage D waits for the full-pool check
+        assert R.read_b4()[0] is None and 'provisional' in R.read_b4()[1]
+    # CP-10d 0041: the record may already be final on the cluster copy (finalize applies the pre-registered rule)
+    assert rec['winner'] in ('fedhera_prismagg_m2', 'fedprism') and R.missing_configs(rec['winner']) == []
+    assert rec['status'] in ('provisional', 'final') and 'gain over fedhera_m2 is > 0' in rec['full_pool_rule']
     assert 'otherwise FedPRISM r16' in rec['full_pool_rule']
     for k, f in R.FROZEN.items():                         # docs/STAGE_D.md and registry.py as frozen
         assert rec[k] == R.sha256_of(f), f
@@ -290,6 +291,7 @@ def _final_record(tmp_path, winner='fedhera_prismagg_m2'):
     """A copy of the committed record, finalized (as record_b4.py --finalize would write it after STANDS)."""
     rec = json.load(open(os.path.join(REPO, 'docs', 'B4_RECORD.json')))
     rec.update(status='final', winner=winner)
+    rec.update({k: R.sha256_of(f) for k, f in R.FROZEN.items()})   # CP-10d 0041: independent of a pending re-hash
     f = tmp_path / 'B4_final.json'
     f.write_text(json.dumps(rec))
     return str(f)
@@ -309,8 +311,9 @@ def test_make_submit(tmp_path):
     run = lambda *a: subprocess.run([PY, ms] + list(a), cwd=REPO, env=env, capture_output=True, text=True)  # noqa
     p = run()                                                       # no measurements: nothing written
     assert p.returncode == 4 and not os.listdir(out)
-    p = subprocess.run([PY, ms], cwd=REPO, capture_output=True, text=True,
-                       env=dict(env, STAGE_D_B4_RECORD=os.path.join(REPO, 'docs', 'B4_RECORD.json')))
+    prov = tmp_path / 'B4_provisional.json'
+    prov.write_text(json.dumps(dict(json.load(open(os.path.join(REPO, 'docs', 'B4_RECORD.json'))), status='provisional')))
+    p = subprocess.run([PY, ms], cwd=REPO, capture_output=True, text=True, env=dict(env, STAGE_D_B4_RECORD=str(prov)))
     assert p.returncode == 3 and 'provisional' in p.stdout and not os.listdir(out)   # B4 not final
     smoke = _smoke_file(tmp_path, s=12.0)
     p = run('--smoke', smoke)
@@ -358,7 +361,9 @@ def test_submit_job_refuses_without_b4(tmp_path):
     env = dict(os.environ, PATH=os.path.dirname(PY) + os.pathsep + os.environ.get('PATH', ''))
     cfg = R.jobs('fedhera_prismagg_m2')[0]
     line = ['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '04:00:00', '0', '10', cfg['config'], cfg['arm']]
-    for rec in (str(tmp_path / 'missing.json'), os.path.join(REPO, 'docs', 'B4_RECORD.json')):   # missing; provisional
+    prov = tmp_path / 'B4_provisional.json'
+    prov.write_text(json.dumps(dict(json.load(open(os.path.join(REPO, 'docs', 'B4_RECORD.json'))), status='provisional')))
+    for rec in (str(tmp_path / 'missing.json'), str(prov)):   # missing; provisional
         p = subprocess.run(line, cwd=REPO, env=dict(env, STAGE_D_B4_RECORD=rec), capture_output=True, text=True)
         assert p.returncode == 3 and 'B4 is not final' in p.stdout
     p = subprocess.run(['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '04:00:00', '0', '10',

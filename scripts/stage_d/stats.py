@@ -15,6 +15,7 @@ Power (per dataset): from the MEASURED SD of paired differences of the runs give
 seeds 0-4 of Stage C runs), the minimum margin detectable at 5 seeds, alpha 0.05 and Holm-first 0.05 / 5.
 """
 import argparse
+from collections import defaultdict
 import os
 import sys
 
@@ -53,6 +54,9 @@ def families(winner):
         members = [(f'{ds}/{R.MAIN[ds]}', R.result_arm(a), R.SEEDS_FULL) for ds in R.DATASETS
                    if not (a.endswith('_original') and ds not in R.mc.ORIGINAL_OK)]
         fams.append(('SECONDARY S2', f'FedPRISM - {a}', fp, members))
+    for plug, plain in R.S4_ARMS.items():   # CP-10d 0041: opt-in block; WITHHELD unless its runs exist
+        fams.append(('SECONDARY S4', f'{plug} - {plain} (PRISM as a plug-in, opt-in block)', plug,
+                     [(f'{ds}/{R.MAIN[ds]}', plain, R.S4_SEEDS) for ds in R.S4_DATASETS]))
     for a in R.S3_ARMS:
         members = sorted({(j['setting_key'], R.result_arm(a)) for j in planned if j['block'] == 'S3'})
         members = [(k, arm, sorted({j['seed'] for j in planned if j['block'] == 'S3' and j['setting_key'] == k}))
@@ -121,6 +125,64 @@ def report(runs, winner, out=print, only=None):
     return res
 
 
+TARGET_FRAC, TARGET_ARM = 0.95, 'fedhera_m2'
+
+
+def secondary_endpoints(runs, winner, out=print):
+    """CP-10d 0041 (docs/STAGE_D.md, amendment 2026-12-22): descriptive secondary endpoints for EVERY arm of every
+    Stage D setting (blocks P, S1, S2, S3, S4), no selection, no tests; complete runs of the registered seeds only.
+      seed SD          sample SD (ddof 1) over seeds of the endpoint (mean of the last 10 evaluated rounds)
+      worst seed       the lowest endpoint over seeds
+      rounds-to-target target = 0.95 x FedHera M2's mean endpoint in the same setting; per run the first evaluated
+                       round (1-based) with test metric >= target; median over the runs that reach it, and how many
+                       never do ('-' where the setting has no FedHera M2, i.e. S3)
+      collapse count   runs with a single predicted class at an evaluated round > 2 (test prediction statistics,
+                       logged for CIFAR-100 and DomainNet-121: the B4 collapse rule on the test set); 'n/a' where no
+                       prediction statistics are logged (LEDGAR, NI, Dolly-15k)
+    Returns the rows."""
+    planned = R.jobs(winner, check=False, blocks=('P', 'S1', 'S2', 'S3', 'S4'))
+    seeds = defaultdict(set)
+    for j in planned:
+        seeds[(j['setting_key'], j['result_arm'])].add(j['seed'])
+
+    def done(key, arm):
+        return [(k, runs[(key, arm, k)]) for k in sorted(seeds.get((key, arm), ()))
+                if (key, arm, k) in runs and runs[(key, arm, k)].get('complete')]
+    rows = []
+    out('\n################ secondary endpoints (descriptive; every arm, every setting; docs/STAGE_D.md 2026-12-22)')
+    out(f'{"setting":30s} {"arm":22s} n/reg  mean    seedSD  worst   rounds-to-target (median; not reached)  collapse')
+    for key in sorted({k for k, _ in seeds}):
+        ref = [S.last10([e.get('test_acc') for e in r['ev']]) for _, r in done(key, TARGET_ARM)]
+        ref = [x for x in ref if x is not None]
+        target = TARGET_FRAC * float(np.mean(ref)) if ref else None
+        for arm in sorted(a for k, a in seeds if k == key):
+            rs = done(key, arm)
+            ends = [S.last10([e.get('test_acc') for e in r['ev']]) for _, r in rs]
+            ends = [x for x in ends if x is not None]
+            rtt, never = [], 0
+            if target is not None:
+                for _, r in rs:
+                    hit = [e['round'] + 1 for e in r['ev'] if e.get('test_acc') is not None and e['test_acc'] >= target]
+                    if hit:
+                        rtt.append(min(hit))
+                    else:
+                        never += 1
+            has_stats = any(e.get('test_stats') for _, r in rs for e in r['ev'])
+            coll = (sum(1 for _, r in rs if any(e['round'] > 2 and (e.get('test_stats') or {}).get('n_classes_pred') == 1
+                                                for e in r['ev'])) if has_stats else None)
+            row = dict(setting=key, arm=arm, n=len(ends), registered=len(seeds[(key, arm)]),
+                       mean=float(np.mean(ends)) if ends else None,
+                       seed_sd=float(np.std(ends, ddof=1)) if len(ends) >= 2 else None,
+                       worst=float(min(ends)) if ends else None, target=target,
+                       rounds_to_target=float(np.median(rtt)) if rtt else None, not_reached=never if target else None,
+                       collapse=coll)
+            rows.append(row)
+            rtts = ('-' if target is None else f'{S._f(row["rounds_to_target"], ".1f")}; {never}')
+            out(f'{key:30s} {arm:22s} {row["n"]}/{row["registered"]}  {S._f(row["mean"], ".4f")} {S._f(row["seed_sd"], ".4f")} '
+                f'{S._f(row["worst"], ".4f")} {rtts:40s} {"n/a" if coll is None else coll}')
+    return rows
+
+
 def power(runs, winner, seeds, out=print):
     fp = R.result_arm(winner)
     a1, a2 = S.ALPHA, S.ALPHA / len(R.DATASETS)
@@ -158,6 +220,7 @@ def main(argv=None):
         return 3
     runs = load_runs(a.paths, verbose=False)
     report(runs, rec['winner'], only=a.family)
+    secondary_endpoints(runs, rec['winner'])
     power(runs, rec['winner'], a.power_seeds)
     return 0
 

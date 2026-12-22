@@ -65,6 +65,13 @@ prism_eval_isolate_rng: true
 """
 
 
+LLM_SCHEDULE = ("# CP-10d 0041 (docs/STAGE_D.md, amendment 2026-12-22): the test set is evaluated in rounds 5, 10, 15 and "
+                "16-25 (1-based),\n# i.e. every 5th round and each of the last 10; the endpoint (mean of the last 10 "
+                "rounds) uses the same\n# 10 evaluations as every-round testing. Generation dominates the cost "
+                "(docs/STAGE_C.md, LLM evaluation cost).\n"
+                "prism_eval_schedule: sparse\nprism_eval_test_every: 5\nprism_eval_test_last: 10\n")
+
+
 def _list(v):
     return '[' + ', '.join(v) + ']'
 
@@ -114,7 +121,11 @@ def base_yaml(ds):
                 f"layer_prob: {_list(BONE24)}\nfim_every_iter: 2\nfim_prior_epoch: 1\n"
                 "stage_c_gen_batch: 32   # generation batch for ROUGE-L (greedy, 128 new tokens, left padding; utils/eval_ext.py)\n")
         stats = "prism_eval_stats: false\n"
-    return head + body + common + SHARED + stats
+    shared = SHARED
+    if ds in LLM:   # CP-10d 0041, docs/STAGE_D.md amendment 2026-12-22 (Yasmeen): NI / Dolly test schedule
+        shared = SHARED.replace('prism_eval_schedule: every\n', LLM_SCHEDULE)
+        assert shared != SHARED
+    return head + body + common + shared + stats
 
 
 def setting_yaml(ds, split, roc):
@@ -203,8 +214,26 @@ def arms(ds):
     return a
 
 
+S4_DATASETS = ('cifar100', 'ledgar', 'domainnet121')   # CP-10d 0041: Stage D block S4, main settings only
+S4_ARMS = {'hetlora_prism': 'hetlora', 'flexlora_prism': 'flexlora'}
+
+
+def s4_arm(ds, arm):
+    """Block S4 "PRISM as a plug-in" (docs/STAGE_D.md, amendment 2026-12-22): the plain baseline's config plus the
+    PRISM server aggregation with the frozen S2 flags (algorithms/engine/ffm_rankhet.py rankhet_agg prism). Not part of
+    arms() (so not in the smoke plan); its time is the plain arm's measurement (scripts/stage_d/plan.py)."""
+    plain = S4_ARMS[arm]
+    return ("_base_ : ['./sc_%s.yaml']\n" % plain +
+            f"# Stage D block S4: {plain} + PRISM server aggregation (frozen S2: prism_agg adaptive, Kalman, stage2 s2;\n"
+            "# inclusion probability 1, the baseline's own client weights). Client side identical to the plain arm.\n"
+            "rankhet_agg: prism\nprism_agg: adaptive\nprism_kalman: true\nprism_stage2: s2\n")
+
+
 def tree():
     files = {}
+    for ds in S4_DATASETS:
+        for arm in S4_ARMS:
+            files[os.path.join(ds, DATASETS[ds]['main'] + '_roc631', f'sc_{arm}.yaml')] = s4_arm(ds, arm)
     for ds, d in DATASETS.items():
         files[os.path.join(ds, 'base.yaml')] = base_yaml(ds)
         for split in d['splits']:

@@ -39,6 +39,11 @@ fix_lr_decay: false
 prism_schedule: private
 # Stage C / D runs are confirmation-style: no validation hold-out, test every round, evaluation isolated from training
 prism_val_holdout: 0
-prism_eval_schedule: every
+# CP-10d 0041 (docs/STAGE_D.md, amendment 2026-12-22): the test set is evaluated in rounds 5, 10, 15 and 16-25 (1-based),
+# i.e. every 5th round and each of the last 10; the endpoint (mean of the last 10 rounds) uses the same
+# 10 evaluations as every-round testing. Generation dominates the cost (docs/STAGE_C.md, LLM evaluation cost).
+prism_eval_schedule: sparse
+prism_eval_test_every: 5
+prism_eval_test_last: 10
 prism_eval_isolate_rng: true
 prism_eval_stats: false

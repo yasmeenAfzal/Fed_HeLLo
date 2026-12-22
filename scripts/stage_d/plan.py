@@ -25,6 +25,11 @@ CP-10d 0040 (docs/STAGE_D.md, amendment 2026-12-21), memory-based packing and de
     device model, the dataset's main setting); a job packs n = min(MAX_PACK, floor(usable GB / max per-arm memory of
     its arms)) runs, usable GB = the conf's GPU_MEM_MIB / 1024 - CONTEXT_GB; NI / Dolly 1 per job; an arm without a
     measured peak runs alone (n = 1, flagged);
+  * CP-10d 0041 (amendment 2026-12-22): LEDGAR one run per job whatever its measured peak (PIN_PACK);
+  * CP-10d 0041 (amendment 2026-12-22): a time measured only on the other device model is converted with the
+    measured L40S / RTX6000 ratio (gpu_ratio: median over every (setting, arm) measured on both models, e.g. the CIFAR
+    CP-10 confirmation runs) before the x2 margin; make_submit.py prints the ratio and every converted arm, and refuses
+    if a conversion is needed but no pair measured on both models exists;
   * device pins: LEDGAR runs on the RTX PRO 6000 only (PIN_GPU); any other dataset with an arm whose per-arm memory
     exceeds the L40S's usable memory is pinned the same way (printed). Every group still runs on ONE device model.
 """
@@ -46,6 +51,7 @@ GPUS = ['L40S', 'RTX6000']
 PACK_MEM_FACTOR = 1.3          # Yasmeen, 2026-12-21: per-arm memory = 1.3 x measured peak
 CONTEXT_GB = 1.0               # per GPU: CUDA context / driver, not counted in torch's reserved memory
 PIN_GPU = {'ledgar': 'RTX6000'}   # one LEDGAR run had 43.6 GB allocated at its OOM on a 44.4 GB L40S (job 6873370)
+PIN_PACK = {'ledgar': 1}          # CP-10d 0041 (docs/STAGE_D.md amendment 2026-12-22): LEDGAR one run per GPU
 
 
 def gpu_model(name):
@@ -87,8 +93,10 @@ def smoke_rows(smoke_files=()):
             for r in json.load(open(f)):
                 key = (r['dataset'], r.get('setting'), r['arm'])
                 job = _job_of(f, r)
-                if key not in best or job >= best[key][0]:
-                    best[key] = (job, f, r)
+                if key not in best or job > best[key][0]:
+                    best[key] = (job, f, [r])
+                elif job == best[key][0]:          # the same attempt (e.g. a file with one row per device model)
+                    best[key][2].append(r)
     return best
 
 
@@ -96,9 +104,10 @@ def peaks(smoke_files=()):
     """{(dataset, arm): peak reserved GB} of the latest attempt, if it passed and logged its peak (largest over
     settings)."""
     out = {}
-    for (ds, _, arm), (_, _, r) in smoke_rows(smoke_files).items():
-        if r.get('ok') and r.get('peak_gb'):
-            out[(ds, arm)] = max(out.get((ds, arm), 0.0), float(r['peak_gb']))
+    for (ds, _, arm), (_, _, rows) in smoke_rows(smoke_files).items():
+        for r in rows:
+            if r.get('ok') and r.get('peak_gb'):
+                out[(ds, arm)] = max(out.get((ds, arm), 0.0), float(r['peak_gb']))
     return out
 
 
@@ -106,6 +115,8 @@ def pack_for(ds, arms, model, pk, pack_conf, mem):
     """(runs per job, note) for the arms of one group on `model` (module doc)."""
     if ds in R.mc.LLM:
         return R.PACK_LLM, 'LLM: 1 per job'
+    if ds in PIN_PACK:
+        return PIN_PACK[ds], f'{ds}: {PIN_PACK[ds]} per job (amendment 2026-12-22)'
     need = [PACK_MEM_FACTOR * pk[(ds, a)] for a in arms if (ds, a) in pk]
     if len(need) < len(arms):
         return 1, 'memory unmeasured: 1 per job'
@@ -127,10 +138,11 @@ def measurements(smoke_files=(), run_paths=()):
     """{(setting_key, config_arm, model): (seconds per round, source)}; several values -> their median. Smoke files:
     the latest attempt of each (dataset, arm) only (CP-10d 0040)."""
     vals = defaultdict(list)
-    for _, (job, f, r) in smoke_rows(smoke_files).items():
-        if r.get('ok') and r.get('s_round_full'):
-            vals[(f"{r['dataset']}/{r['setting']}", r['arm'], gpu_model(r.get('gpu')))].append(
-                (float(r['s_round_full']), f'smoke {job}'))
+    for _, (job, f, rows) in smoke_rows(smoke_files).items():
+        for r in rows:
+            if r.get('ok') and r.get('s_round_full'):
+                vals[(f"{r['dataset']}/{r['setting']}", r['arm'], gpu_model(r.get('gpu')))].append(
+                    (float(r['s_round_full']), f'smoke {job}'))
     if run_paths:
         from cp10_runs import load_runs
         for (setting, arm, seed), r in load_runs(list(run_paths), verbose=False).items():
@@ -145,7 +157,42 @@ def measurements(smoke_files=(), run_paths=()):
     return {k: (statistics.median(s for s, _ in v), ', '.join(sorted({src for _, src in v}))) for k, v in vals.items()}
 
 
-def lookup(meas, job_key, arm, model, ds, allow_proxy):
+def gpu_ratio(meas):
+    """CP-10d 0041: (ratio, n, pairs) with ratio = median over every (setting, arm) measured on BOTH device models of
+    s_round(L40S) / s_round(RTX6000) (CP-10 confirmation runs, smoke); (None, 0, []) without such a pair."""
+    pairs = sorted((k, arm, meas[(k, arm, 'L40S')][0] / meas[(k, arm, 'RTX6000')][0])
+                   for (k, arm, g) in meas if g == 'L40S' and (k, arm, 'RTX6000') in meas
+                   and meas[(k, arm, 'RTX6000')][0] > 0)
+    if not pairs:
+        return None, 0, []
+    return statistics.median(r for _, _, r in pairs), len(pairs), pairs
+
+
+def _convert(s, frm, to, ratio):
+    """Seconds measured on `frm` expressed on `to` with ratio = L40S / RTX6000."""
+    if frm == to:
+        return s
+    return s * ratio if to == 'L40S' else s / ratio
+
+
+def lookup(meas, job_key, arm, model, ds, allow_proxy, ratio=None):
+    if arm in R.S4_ARMS:   # CP-10d 0041: block S4 arms are timed by their plain arm (same client work; server-side only)
+        s, src = lookup(meas, job_key, R.S4_ARMS[arm], model, ds, allow_proxy, ratio)
+        return s, (f'plain arm {R.S4_ARMS[arm]}: {src}' if s is not None else src)
+    return _lookup(meas, job_key, arm, model, ds, allow_proxy, ratio)
+
+
+def _lookup(meas, job_key, arm, model, ds, allow_proxy, ratio=None):
+    """ratio (CP-10d 0041): L40S / RTX6000 seconds ratio (gpu_ratio); a time measured only on the other device model is
+    converted with it ('converted from <GPU> x<factor>'). Without a ratio the raw time is returned, flagged
+    'other GPU (<GPU>)', and make_submit.py refuses to write the submit file."""
+    if ratio is not None:
+        s, src = _lookup(meas, job_key, arm, model, ds, allow_proxy)
+        if s is not None and ('other GPU (' in src or (src.startswith('proxy: main (') and model not in src)):
+            frm = 'RTX6000' if 'RTX6000' in src else 'L40S'
+            f = ratio if model == 'L40S' else 1.0 / ratio
+            return _convert(s, frm, model, ratio), f'{src}, converted from {frm} x{f:.3f}'
+        return s, src
     # S3 folders staged_<s> hold the same configs as the CP-10 confirmation folders confirm_<s>
     keys = [job_key] + ([job_key.replace('staged_', 'confirm_', 1)] if job_key.startswith('staged_') else [])
     for k in keys:
@@ -175,24 +222,34 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor
     runs = R.jobs(winner, check=False, blocks=blocks)
     groups = defaultdict(list)
     for j in runs:
-        groups[(j['dataset'], j['setting_key'], j['seed'])].append(j)
+        # CP-10d 0041: block S4 runs are their own jobs (same group, so the same device model as the plain arms), so
+        # the plan without S4 is unchanged and S4's GPU-hours are separate
+        groups[(j['dataset'], j['setting_key'], j['seed'], j['block'] == 'S4')].append(j)
+    # device model per (dataset, setting, seed): alternating within each dataset over ALL pre-registered groups, so a
+    # group gets the same model whichever blocks are planned
+    every = sorted({(j['dataset'], j['setting_key'], j['seed'])
+                    for j in R.jobs(winner, check=False, blocks=('P', 'S1', 'S2', 'S3', 'S4'))})
+    alt, cnt = {}, defaultdict(int)
+    for g in every:
+        alt[g] = GPUS[cnt[g[0]] % 2]
+        cnt[g[0]] += 1
     pack = max_pack()
     mem = gpu_mem_gb()
     pk = pk or {}
     pins = device_pins(pk, mem)
+    ratio = gpu_ratio(meas)[0]
     jobs = []
     per_ds_count = defaultdict(int)
-    for (ds, key, seed) in sorted(groups):
-        model = pins.get(ds) or GPUS[per_ds_count[ds] % 2]   # half / half within each dataset, unless pinned
-        per_ds_count[ds] += 1
-        members = sorted(groups[(ds, key, seed)], key=lambda j: j['arm'])
+    for (ds, key, seed, s4) in sorted(groups):
+        model = pins.get(ds) or alt[(ds, key, seed)]   # half / half within each dataset, unless pinned
+        members = sorted(groups[(ds, key, seed, s4)], key=lambda j: j['arm'])
         n, pack_note = pack_for(ds, [j['arm'] for j in members], model, pk, pack, mem)
         for i in range(0, len(members), n):
             chunk = members[i:i + n]
             rnds = max(R.rounds(j['config']) for j in chunk)
             secs, srcs = [], []
             for j in chunk:
-                s, src = lookup(meas, key, j['arm'], model, ds, allow_proxy)
+                s, src = lookup(meas, key, j['arm'], model, ds, allow_proxy, ratio=ratio)
                 secs.append(s)
                 srcs.append(src)
             ok = all(s is not None for s in secs)
@@ -215,7 +272,7 @@ def order_cheapest(jobs):
     for j in jobs:
         tot[j['dataset']] += j['limit_h'] or 0.0
     rank = {d: i for i, d in enumerate(sorted(tot, key=lambda d: (tot[d], d)))}
-    bo = {'P': 0, 'S2': 1, 'S1': 2, 'S3': 3}
+    bo = {'P': 0, 'S2': 1, 'S1': 2, 'S3': 3, 'S4': 4}
     return sorted(jobs, key=lambda j: (rank[j['dataset']], min(bo[b] for b in j['blocks']), j['setting_key'], j['seed'],
                                        j['arms']))
 

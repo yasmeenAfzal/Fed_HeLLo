@@ -33,6 +33,17 @@ trainable, scaling alpha / r), so a client's effective update is (alpha / r) B A
            randomly chosen components (the same in every layer), the rest stay frozen at the global value but are in
            the forward; the server averages every component's A / B over the clients whose delta is non-zero
            (average_lora_fedplora). Needs peft >= 0.10.0. Down: all R components; up: the r trained ones.
+CP-10d 0041, block S4 "PRISM as a plug-in" (docs/STAGE_D.md, amendment 2026-12-22): rankhet_agg 'prism' (default
+'plain') replaces the server average of hetlora / flexlora by the per-module PRISM estimator, configured by the same
+keys as the FedPRISM / FedHera+PRISM arms (prism_agg, prism_kalman, prism_stage2; frozen S2 in the configs), with
+inclusion probability 1 (every client trains every module at its rank: the allocation is deterministic), one tier,
+and the baseline's own client weights as omega:
+  hetlora  measurement per client = its zero-padded factor deltas [dA (R x d_in), dB (d_out x R)] (the vector the plain
+           rule sums with hetlora_weights); gA / gB += the estimate;
+  flexlora measurement per client = its effective product minus the current dense; dense = rank-R SVD truncation of
+           (dense + estimate) (the plain rule truncates the weighted mean of the products).
+With prism_agg eq3, prism_kalman false, prism_stage2 none the estimate is the omega-weighted mean, i.e. exactly the
+plain rule (tests/test_cp10d_0040.py checks the two runs agree). Client side, bytes and everything else unchanged.
 Bytes (fp32): up = r (d_in + d_out) 4 per module; down: hetlora / flexlora r (d_in + d_out) 4, flora the stacked factors
 of the round's clients, sum_j r_j (d_in + d_out) 4 (sent to every client).
 """
@@ -47,7 +58,7 @@ from torch.utils.data import DataLoader
 
 from utils.data_pre_process import load_partition, DatasetSplit
 from utils.model_utils import model_setup
-from utils.prism import make_generator
+from utils.prism import make_generator, PrismLayerState
 from utils.prism_log import RunLogger, partition_sha256
 from utils.prism_eval import prism_eval
 from utils import fedhera_port as fh
@@ -57,7 +68,7 @@ from .ffm_fedavg_depthffm_fim import vit_collate_fn
 from .ffm_prism import _cfg, _args_dict, _load_partition_with_holdout, LocalUpdateExactFreeze, VAL_HOLDOUT_SEED
 from .ffm_fedhera import lora_modules
 
-RANKHET_DEFAULTS = dict(rankhet_mode=None, rankhet_ranks=None, rankhet_weighting='authors')
+RANKHET_DEFAULTS = dict(rankhet_mode=None, rankhet_ranks=None, rankhet_weighting='authors', rankhet_agg='plain')
 
 
 def _rh_cfg(args):
@@ -68,6 +79,10 @@ def _rh_cfg(args):
         raise ValueError("rankhet_weighting must be 'authors' or 'samples'")
     if c['rankhet_mode'] in ('hetlora', 'fedplora') and c['rankhet_weighting'] != 'authors':
         raise ValueError('HETLoRA and Fed-PLoRA have only the authors\' aggregation rule (rankhet_weighting authors)')
+    if c['rankhet_agg'] not in ('plain', 'prism'):
+        raise ValueError("rankhet_agg must be 'plain' or 'prism'")
+    if c['rankhet_agg'] == 'prism' and c['rankhet_mode'] not in ('hetlora', 'flexlora'):
+        raise ValueError('rankhet_agg prism (block S4) is defined for hetlora and flexlora only')
     if not c['rankhet_ranks'] or len(c['rankhet_ranks']) != len(args.heterogeneous_group):
         raise ValueError('rankhet_ranks needs one LoRA rank per tier')
     c['rankhet_ranks'] = [int(r) for r in c['rankhet_ranks']]
@@ -209,6 +224,18 @@ def ffm_rankhet(args):
         for k in keys:
             gA[k], gB[k] = fh.default_lora_init(specs[k][0], specs[k][1], R, g0)
     head_keys = [k for k in global_model if 'classifier' in k]
+    pstate = None
+    if rcfg['rankhet_agg'] == 'prism':   # CP-10d 0041, block S4: one PRISM state per module, as FedHera + PRISM
+        pstate = {k: PrismLayerState(beta_agg=cfg['prism_beta_agg'], kmin=cfg['prism_kmin'], trust=cfg['prism_trust'],
+                                     rho=cfg['prism_q_rate'], sigma_mode=cfg['prism_sigma'],
+                                     kalman=bool(cfg['prism_kalman']), coast=bool(cfg['prism_kalman_coast']),
+                                     stage2=cfg['prism_stage2'], ess_guard=bool(cfg['prism_ess_guard'])) for k in keys}
+
+    def prism_step(k, rows, omega):
+        """PRISM estimate for module k from the clients' measurement vectors (pi = 1, one tier)."""
+        n_ = len(rows)
+        return pstate[k].step(torch.stack(rows), np.asarray(omega, dtype=np.float64), np.ones(n_),
+                              np.zeros(n_, dtype=int), mode=cfg['prism_agg'], round_=t)
 
     def eff_dense():
         if mode in ('hetlora', 'fedplora'):   # fedplora: sum_i (alpha / R) B_i A_i, per-component scale alpha / R
@@ -357,6 +384,28 @@ def ffm_rankhet(args):
         p = n / n.sum()
         if mode == 'fedplora':
             average_lora_fedplora_dense(gA, gB, [u for _, _, u in uploads])
+        elif mode == 'hetlora' and pstate is not None:
+            w = hetlora_weights([u for _, _, u in uploads], keys)
+            for k in keys:
+                rows = []
+                for _, r, u in uploads:
+                    dA, dB = u[k]
+                    pA, pB = torch.zeros_like(gA[k]), torch.zeros_like(gB[k])
+                    pA[:r], pB[:, :r] = dA, dB
+                    rows.append(torch.cat([pA.reshape(-1), pB.reshape(-1)]).double())
+                upd = prism_step(k, rows, w)
+                if upd is not None:
+                    na = gA[k].numel()
+                    gA[k] += upd[:na].reshape(gA[k].shape).float()
+                    gB[k] += upd[na:].reshape(gB[k].shape).float()
+        elif mode == 'flexlora' and pstate is not None:
+            ww = np.full(len(uploads), 1.0 / len(uploads)) if rcfg['rankhet_weighting'] == 'authors' else p
+            for k in keys:
+                prev = dense[k].double()
+                upd = prism_step(k, [(fh.product(u[k]).double() - prev).reshape(-1) for _, _, u in uploads], ww)
+                avg = prev + upd.reshape(prev.shape) if upd is not None else prev
+                uu, ss, vh = torch.linalg.svd(avg.float(), full_matrices=False)
+                dense[k] = (uu[:, :R] * ss[:R]) @ vh[:R]
         elif mode == 'hetlora':
             w = hetlora_weights([u for _, _, u in uploads], keys)
             for wi, (_, r, u) in zip(w, uploads):
@@ -416,6 +465,9 @@ def ffm_rankhet(args):
         log.append('rounds.jsonl', {
             'round': t, 'selected': [int(i) for i in selected], 'lr': args.local_lr, 'train_loss': train_loss,
             'bytes_up': int(bytes_up), 'bytes_down': int(bytes_down), 'rankhet_mode': mode,
+            'rankhet_agg': rcfg['rankhet_agg'],
+            'prism': ({k: {x: v for x, v in (pstate[k].last or {}).items() if isinstance(v, (int, float, bool))}
+                       for k in keys[:2]} if pstate is not None else None),
             'ranks': {str(g): r for g, r in enumerate(ranks)}, 'client_ranks': [int(r) for _, r, _ in uploads],
             'update_norm': upd_norm, 'times_s': times})
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})

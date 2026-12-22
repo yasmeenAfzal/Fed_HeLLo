@@ -1,0 +1,7 @@
+_base_ : ['./sc_hetlora.yaml']
+# Stage D block S4: hetlora + PRISM server aggregation (frozen S2: prism_agg adaptive, Kalman, stage2 s2;
+# inclusion probability 1, the baseline's own client weights). Client side identical to the plain arm.
+rankhet_agg: prism
+prism_agg: adaptive
+prism_kalman: true
+prism_stage2: s2

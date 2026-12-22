@@ -474,3 +474,191 @@ def test_stage_d_amendment_recorded_by_rehash(tmp_path):
         p = subprocess.run([PY, rb, '--amend', '2027-01-01', '--out', str(rec)], capture_output=True, text=True)
         assert p.returncode == 2 and 'no heading' in p.stdout
     assert '## Amendment 2026-12-21' in open(os.path.join(REPO, 'docs', 'STAGE_D.md')).read()
+
+
+# ------------------------------------------------------------------ CP-10d 0041: LLM test schedule, LEDGAR pack
+def _tested_rounds(cfg, rounds):
+    # the engines' rule (ffm_prism / ffm_fedhera / ffm_rankhet: do_test)
+    return [t for t in range(rounds) if cfg['prism_eval_schedule'] == 'every'
+            or (t + 1) % int(cfg['prism_eval_test_every']) == 0 or t >= rounds - int(cfg['prism_eval_test_last'])]
+
+
+def test_llm_stage_d_configs_use_the_amended_schedule():
+    from mmengine.config import Config
+    import registry as R
+    mc = R.mc                                              # scripts/stage_c/make_configs.py
+    want = [4, 9, 14] + list(range(15, 25))                  # 0-based: rounds 5, 10, 15, 16-25
+    n = 0
+    for j in R.jobs('fedhera_prismagg_m2', check=False) + R.jobs('fedprism', check=False):
+        c = Config.fromfile(os.path.join(REPO, 'config', j['config']))
+        if j['dataset'] in mc.LLM:
+            assert (c.prism_eval_schedule, c.prism_eval_test_every, c.prism_eval_test_last, c.round) == \
+                ('sparse', 5, 10, 25), j['config']
+            assert _tested_rounds(c, c.round) == want
+            n += 1
+        elif j['block'] != 'S3':
+            assert c.prism_eval_schedule == 'every', j['config']
+    assert n > 0
+    assert subprocess.run([PY, os.path.join(REPO, 'scripts/stage_c/make_configs.py'), '--check'],
+                          capture_output=True).returncode == 0
+    txt = open(os.path.join(REPO, 'docs', 'STAGE_D.md')).read()
+    assert '## Amendment 2026-12-22' in txt and 'rounds 5, 10, 15 and 16-25' in txt
+
+
+def test_llm_engine_tests_amended_rounds(tmp_path):
+    """A real 25-round tiny Dolly run through the real config: test rows exactly at rounds 5, 10, 15, 16-25."""
+    from test_stage_c import run_main
+    env = fx.build(str(tmp_path / 'fx'))
+    p, rd = run_main(tmp_path / 'run', env, 'dolly15k', 'fedprism', extra='\nround = 25\n')
+    assert p.returncode == 0, p.stderr[-2000:]
+    ev = [json.loads(x) for x in open(os.path.join(rd, 'eval.jsonl')) if x.strip()]
+    assert len(ev) == 25
+    assert [e['round'] for e in ev if e.get('test_acc') is not None] == [4, 9, 14] + list(range(15, 25))
+
+
+def test_ledgar_one_per_gpu_on_rtx():
+    import plan as P
+    pk, pack, mem = {('ledgar', 'a'): 5.0, ('ledgar', 'b'): 5.0}, P.max_pack(), P.gpu_mem_gb()
+    assert P.pack_for('ledgar', ['a', 'b'], 'RTX6000', pk, pack, mem)[0] == 1
+    jobs = P.build('fedprism', {}, pk=pk)
+    led = [j for j in jobs if j['dataset'] == 'ledgar']
+    assert led and all(j['gpu'] == 'RTX6000' and len(j['runs']) == 1 for j in led)
+
+
+def test_times_converted_between_gpu_models():
+    import plan as P
+    meas = {('cifar100/x', 'a', 'L40S'): (130.0, 's'), ('cifar100/x', 'a', 'RTX6000'): (100.0, 's'),
+            ('confirm_main', 'b', 'L40S'): (60.0, 'r'), ('confirm_main', 'b', 'RTX6000'): (40.0, 'r'),
+            ('confirm_k5', 'c', 'L40S'): (14.0, 'r'), ('confirm_k5', 'c', 'RTX6000'): (10.0, 'r'),
+            ('ledgar/p', 'fedra', 'RTX6000'): (20.0, 'smoke'), ('ledgar/p', 'hetlora', 'L40S'): (28.0, 'smoke')}
+    ratio, n, pairs = P.gpu_ratio(meas)
+    assert n == 3 and ratio == pytest.approx(1.4)                    # median of 1.3, 1.5, 1.4
+    s, src = P.lookup(meas, 'ledgar/p', 'fedra', 'L40S', 'ledgar', False, ratio=ratio)
+    assert s == pytest.approx(28.0) and 'converted from RTX6000 x1.400' in src
+    s, src = P.lookup(meas, 'ledgar/p', 'hetlora', 'RTX6000', 'ledgar', False, ratio=ratio)
+    assert s == pytest.approx(20.0) and 'converted from L40S' in src
+    assert P.lookup(meas, 'ledgar/p', 'fedra', 'RTX6000', 'ledgar', False, ratio=ratio) == (20.0, 'measured')
+    assert P.gpu_ratio({('k', 'a', 'L40S'): (1.0, 'x')}) == (None, 0, [])
+    # the planner converts before the x2 margin, and the report lists the converted arms
+    import registry as R
+    m = {}
+    for j in R.jobs('fedprism', check=False):
+        m[(j['setting_key'], j['arm'], 'RTX6000')] = (36.0, 'test')
+    m[('confirm_main', 'zz', 'L40S')], m[('confirm_main', 'zz', 'RTX6000')] = (15.0, 't'), (10.0, 't')
+    jobs = P.build('fedprism', m)
+    l40 = [j for j in jobs if j['gpu'] == 'L40S']
+    assert l40 and all(s == pytest.approx(54.0) for j in l40 for s in j['s_round'])
+    j = l40[0]
+    assert j['limit_h'] == pytest.approx(min(168.0, max(4.0, 2 * j['rounds'] * 54.0 / 3600)))
+    import make_submit as MS
+    lines = []
+    assert MS.conversion_report(jobs, m, out=lines.append)
+    assert any('= 1.500 (median of 1' in x for x in lines) and any(x.startswith('  converted to L40S:') for x in lines)
+    lines = []
+    m2 = {k: v for k, v in m.items() if k[1] != 'zz'}
+    assert not MS.conversion_report(P.build('fedprism', m2), m2, out=lines.append)   # no ratio: refused
+
+
+# ------------------------------------------------------------------ CP-10d 0041: block S4 (PRISM as a plug-in)
+S4_OFF = "\nprism_agg = 'eq3'\nprism_kalman = False\nprism_stage2 = None\n"
+
+
+def _rounds_eval(rd):
+    R_ = [json.loads(x) for x in open(os.path.join(rd, 'rounds.jsonl')) if x.strip()]
+    E_ = [json.loads(x) for x in open(os.path.join(rd, 'eval.jsonl')) if x.strip()]
+    return R_, E_
+
+
+@pytest.mark.parametrize('ds', ['ledgar', 'domainnet121'])
+@pytest.mark.parametrize('plain', ['hetlora', 'flexlora'])
+def test_s4_prism_off_equals_plain_and_s2_runs(tmp_path, ds, plain):
+    """Real runs through main.py and the real configs: the plug-in arm with PRISM off (eq3, no Kalman, no stage2)
+    reproduces the plain baseline round by round; with the frozen S2 flags (the S4 config) it runs and differs."""
+    from test_stage_c import run_main
+    env = fx.build(str(tmp_path / 'fx'))
+    p0, rd0 = run_main(tmp_path / 'plain', env, ds, plain)
+    p1, rd1 = run_main(tmp_path / 'off', env, ds, f'{plain}_prism', extra=S4_OFF)
+    p2, rd2 = run_main(tmp_path / 's2', env, ds, f'{plain}_prism')
+    for p in (p0, p1, p2):
+        assert p.returncode == 0, p.stderr[-2000:]
+    (r0, e0), (r1, e1), (r2, e2) = _rounds_eval(rd0), _rounds_eval(rd1), _rounds_eval(rd2)
+    assert [r['rankhet_agg'] for r in r0] == ['plain'] * len(r0) and r1[0]['rankhet_agg'] == 'prism'
+    assert [r['update_norm'] for r in r1] == pytest.approx([r['update_norm'] for r in r0], rel=1e-5)
+    assert [e['test_acc'] for e in e1] == pytest.approx([e['test_acc'] for e in e0], abs=1e-6)
+    assert [r['bytes_up'] for r in r2] == [r['bytes_up'] for r in r0]          # client side unchanged
+    assert [r['update_norm'] for r in r2] != pytest.approx([r['update_norm'] for r in r0], rel=1e-3)
+
+
+def test_s4_registry_configs_and_separate_hours():
+    import plan as P
+    import registry as R
+    from mmengine.config import Config
+    s4 = R.jobs('fedprism', blocks=('S4',))
+    assert len(s4) == 18 and {j['seed'] for j in s4} == {10, 11, 12}
+    assert {j['dataset'] for j in s4} == {'cifar100', 'ledgar', 'domainnet121'}
+    for j in s4:
+        c = Config.fromfile(os.path.join(REPO, 'config', j['config']))
+        assert (c.rankhet_agg, c.prism_agg, c.prism_kalman, c.prism_stage2, c.method) == \
+            ('prism', 'adaptive', True, 's2', 'rankhet')
+        assert j['setting_key'] == f"{j['dataset']}/{R.MAIN[j['dataset']]}"
+    assert not [j for j in R.jobs('fedprism', check=False) if j['block'] == 'S4']        # opt-in
+    meas = {}
+    for j in R.jobs('fedprism', check=False):
+        for g in P.GPUS:
+            meas[(j['setting_key'], j['arm'], g)] = (10.0, 't')
+    base = P.build('fedprism', meas)
+    both = P.build('fedprism', meas, blocks=('P', 'S1', 'S2', 'S3', 'S4'))
+    only = P.build('fedprism', meas, blocks=('S4',))
+    strip = lambda js: sorted((j['setting_key'], j['seed'], j['gpu'], tuple(j['arms'])) for j in js)  # noqa: E731
+    assert strip([j for j in both if j['blocks'] != ['S4']]) == strip(base)      # S4 changes nothing else
+    assert strip([j for j in both if j['blocks'] == ['S4']]) == strip(only)
+    dev = {(j['setting_key'], j['seed']): j['gpu'] for j in base}
+    assert all(dev[(j['setting_key'], j['seed'])] == j['gpu'] for j in only)    # same device as the plain arms
+    assert all(src.startswith('plain arm ') for j in only for src in j['sources'])
+    import make_submit as MS
+    lines = []
+    MS.s4_report(only, False, out=lines.append)
+    assert lines[0].startswith('block S4 (PRISM as a plug-in, opt-in; NOT included') and '18 runs' in lines[0]
+
+
+def _run(ev, complete=True):
+    return {'ev': ev, 'complete': complete}
+
+
+def test_secondary_endpoints_and_s4_families():
+    import registry as R
+    import stats as ST
+    key = f"cifar100/{R.MAIN['cifar100']}"
+    lkey = f"ledgar/{R.MAIN['ledgar']}"
+    mk = lambda vals, stats=None: _run([dict(round=t, test_acc=v, test_stats=stats(t) if stats else None)  # noqa: E731
+                                        for t, v in enumerate(vals)])
+    runs = {}
+    for k, s in zip(R.SEEDS_FULL, (0.60, 0.62, 0.64, 0.58, 0.56)):          # FedHera M2: mean 0.60, target 0.57
+        runs[(key, 'fedhera_m2', k)] = mk([s] * 12)
+    runs[(key, 'hetlora', 10)] = mk([0.1, 0.3, 0.57, 0.6] + [0.6] * 8)     # reaches 0.57 at round 3 (1-based)
+    runs[(key, 'hetlora', 11)] = mk([0.5] * 12)                             # never
+    runs[(key, 'hetlora', 12)] = mk([0.1, 0.58] + [0.7] * 10,
+                                    stats=lambda t: {'n_classes_pred': 1 if t == 5 else 50})   # collapse at round 5
+    runs[(key, 'hetlora', 13)] = mk([0.5] * 12, None)
+    runs[(key, 'hetlora', 14)] = _run([dict(round=0, test_acc=0.9)], complete=False)          # incomplete: left out
+    runs[(lkey, 'hetlora', 10)] = mk([0.3] * 12)
+    lines = []
+    rows = {(r['setting'], r['arm']): r for r in ST.secondary_endpoints(runs, 'fedprism', out=lines.append)}
+    h = rows[(key, 'hetlora')]
+    assert h['n'] == 4 and h['registered'] == 5
+    assert h['target'] == pytest.approx(0.57) and h['rounds_to_target'] == pytest.approx(2.5) and h['not_reached'] == 2
+    ends = [(0.57 + 9 * 0.6) / 10, 0.5, 0.7, 0.5]                         # last 10 evaluated rounds per run
+    assert h['worst'] == pytest.approx(0.5) and h['mean'] == pytest.approx(float(np.mean(ends)))
+    assert h['seed_sd'] == pytest.approx(float(np.std(ends, ddof=1)))
+    assert h['collapse'] == 1
+    assert rows[(lkey, 'hetlora')]['collapse'] is None and rows[(lkey, 'hetlora')]['target'] is None
+    assert any('n/a' in x for x in lines)
+    import registry as R2
+    every = {(j['setting_key'], j['result_arm']) for j in R2.jobs('fedprism', check=False,
+                                                                  blocks=('P', 'S1', 'S2', 'S3', 'S4'))}
+    assert set(rows) == every                                                 # every arm of every setting, no selection
+    fams = [f for f in ST.families('fedprism') if f[0] == 'SECONDARY S4']
+    assert [(f[2], [m[1] for m in f[3]]) for f in fams] == [('hetlora_prism', ['hetlora'] * 3),
+                                                             ('flexlora_prism', ['flexlora'] * 3)]
+    out, complete, have, want = ST.family_rows({}, fams[0][2], fams[0][3])
+    assert not complete and want == 9 and all(r['verdict'] == 'WITHHELD' for r in out)

@@ -115,6 +115,48 @@ def memory_report(jobs, pk, out=print):
             out(f'  {ds}{" " + arm if arm else ""}: no measured peak yet (runs alone)')
 
 
+def s4_report(s4, included, out=print):
+    """CP-10d 0041: block S4 (opt-in) on its own: jobs, runs and GPU-hours, so the decision can be made first."""
+    exp = sum(j['expected_h'] or 0.0 for j in s4)
+    res = sum(j['limit_h'] or 0.0 for j in s4)
+    un = sum(1 for j in s4 if j['expected_h'] is None)
+    by = defaultdict(lambda: [0, 0.0, 0.0])
+    for j in s4:
+        by[(j['dataset'], j['gpu'])][0] += len(j['runs'])
+        by[(j['dataset'], j['gpu'])][1] += j['expected_h'] or 0.0
+        by[(j['dataset'], j['gpu'])][2] += j['limit_h'] or 0.0
+    out(f'block S4 (PRISM as a plug-in, opt-in; {"INCLUDED" if included else "NOT included: --include-s4"}): '
+        f'{len(s4)} jobs, {sum(len(j["runs"]) for j in s4)} runs, expected {exp:.1f} GPU-h, reserved {res:.1f} GPU-h'
+        + (f', {un} unmeasured' if un else '') + ' (times of the plain arms: same client work)')
+    for (ds, g), (n, e, r) in sorted(by.items()):
+        out(f'  S4 {ds} on {g}: {n} runs, expected {e:.1f} / reserved {r:.1f} GPU-h')
+
+
+def conversion_report(jobs, meas, out=print):
+    """CP-10d 0041: the L40S / RTX6000 ratio and every (dataset, setting, arm, GPU) whose time was converted from the
+    other device model. False if a job uses an unconverted other-model time (no ratio)."""
+    ratio, n, pairs = P.gpu_ratio(meas)
+    if ratio is None:
+        out('\nGPU conversion: no (setting, arm) measured on both device models: no ratio')
+    else:
+        rs = [r for _, _, r in pairs]
+        out(f'\nGPU conversion: s_round(L40S) / s_round(RTX6000) = {ratio:.3f} (median of {n} (setting, arm) pairs '
+            f'measured on both models; range {min(rs):.3f}-{max(rs):.3f}); converted times then get the x'
+            f'{P.R.TIME_FACTOR:g} margin')
+    conv = defaultdict(set)
+    bad = 0
+    for j in jobs:
+        for arm, src in zip(j['arms'], j['sources']):
+            if 'converted from' in src:
+                conv[(j['dataset'], j['gpu'])].add((j['setting_key'], arm))
+            elif 'other GPU (' in src:
+                bad += 1
+    for (ds, g), v in sorted(conv.items()):
+        arms = sorted({a for _, a in v})
+        out(f'  converted to {g}: {ds}: {len(v)} (setting, arm) from the other model; arms: {", ".join(arms)}')
+    return bad == 0
+
+
 def files_for(jobs, max_submit=None):
     lines = [line_of(i, j) for i, j in enumerate(jobs)]
     if not max_submit or max_submit >= len(lines):
@@ -129,6 +171,9 @@ def main(argv=None):
     ap.add_argument('--runs', nargs='*', default=[])
     ap.add_argument('--no-proxy', action='store_true', help='do not use the main-setting smoke time for other settings')
     ap.add_argument('--max-submit', type=int, help='per-user submit limit: split into waves of at most N lines')
+    ap.add_argument('--include-s4', action='store_true',
+                    help='CP-10d 0041: also submit the opt-in block S4 (PRISM as a plug-in); its GPU-hours are printed '
+                         'separately either way')
     a = ap.parse_args(argv)
     rec, why = R.read_b4()
     if rec is None:
@@ -136,9 +181,18 @@ def main(argv=None):
         return 3
     smoke = [f for pat in a.smoke for f in glob.glob(pat)]
     pk = P.peaks(smoke)
-    jobs = P.build(rec['winner'], P.measurements(smoke, a.runs), allow_proxy=not a.no_proxy, pk=pk)
+    meas = P.measurements(smoke, a.runs)
+    jobs = P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk)
+    s4 = P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=('S4',))
+    s4_report(s4, a.include_s4)
+    if a.include_s4:
+        jobs = P.order_cheapest(jobs + s4)
     report(jobs)
     memory_report(jobs, pk)
+    if not conversion_report(jobs, meas):
+        print('!! some jobs use a time measured on the other device model, and no (setting, arm) was measured on both '
+              'models, so it cannot be converted: no submit file written. Pass --runs log/ (CP-10 confirmation runs).')
+        return 4
     un = [j for j in jobs if j['limit_h'] is None]
     if un:
         ex = sorted({(j['setting_key'], a_) for j in un for a_, s in zip(j['arms'], j['s_round']) if s is None})

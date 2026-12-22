@@ -168,7 +168,7 @@ each run's half (LEDGAR: half B), one run per GPU (5th argument of submit_smoke_
 job per (half, dataset). `--remeasure-memory` adds the passed non-LLM runs whose attempt logged no peak (all runs
 before 0040), so that Stage D can pack them; without it they run one per job in Stage D.
 
-## LLM evaluation cost (CP-10d 0040; a proposal, NOT adopted)
+## LLM evaluation cost (CP-10d 0040; ADOPTED in CP-10d 0041, docs/STAGE_D.md amendment 2026-12-22)
 
 Measured in the smoke (`python scripts/stage_c/smoke.py costs`): the smoke evaluates the full test set in round 3
 only, so test evaluation = round 3 - mean(rounds 1, 2), for the four LLM runs that passed (all on the L40S):

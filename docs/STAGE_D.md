@@ -140,3 +140,51 @@ rounds, data, evaluation (test every round, full test set), endpoint and statist
 
 Not adopted: a sparser NI / Dolly-15k test schedule (proposed in docs/STAGE_C.md "LLM evaluation cost"); Stage D
 evaluates every round as stated above unless a later dated amendment, made before any Stage D run, adopts it.
+
+## Amendment 2026-12-22
+
+CP-10d 0041 (Yasmeen, 2026-12-22), written before any Stage D run (none has been submitted). Recorded by
+`python scripts/stage_d/record_b4.py --amend 2026-12-22`.
+
+1. **NI / Dolly-15k test schedule** (adopts the proposal in docs/STAGE_C.md "LLM evaluation cost"): the test set is
+   evaluated in rounds 5, 10, 15 and 16-25 (1-based; 13 of 25 rounds), i.e. `prism_eval_schedule: sparse`,
+   `prism_eval_test_every: 5`, `prism_eval_test_last: 10` in config/experiments/stage_c/{natural_instruction,
+   dolly15k}/base.yaml (scripts/stage_c/make_configs.py), used by every NI / Dolly run of blocks P, S1 and S2. This
+   replaces "test evaluated every round" (section Runs) for NI / Dolly only; the other datasets are unchanged.
+   **The endpoint is unchanged:** the mean of the last 10 rounds is the mean of the evaluations of rounds 16-25,
+   exactly the 10 evaluations every-round testing would use (significance.last10 takes the last 10 evaluated rounds).
+   Best-over-rounds (reported, never part of a verdict) is over the 13 evaluated rounds. A run is complete when it
+   has all 25 rounds, as before. Time limits keep the frozen rule (2 x measured seconds per round x rounds), where
+   the measured LLM round includes a full test evaluation, so the limits stay conservative.
+2. **Deviation, LEDGAR:** every LEDGAR group runs on the RTX PRO 6000 only and **one run per GPU** (scripts/stage_d/
+   plan.py PIN_GPU / PIN_PACK), whatever its measured peak. Reason: one fedprism-family LEDGAR run had 43.6 GB
+   allocated when it ran out of memory on a 44.4 GB L40S (smoke job 6873370), and two co-packed LEDGAR runs ran out
+   of memory on an RTX PRO 6000 (job 6873381). This departs from "groups alternate L40S / RTX PRO 6000 within each
+   dataset (about half each)" and from packing up to MAX_PACK for LEDGAR; every pair is still on one device model.
+3. **Times across device models:** the smoke measured each (dataset, arm) on one device model, while a Stage D group
+   runs all its arms on one model. A time measured only on the other model is converted with the measured ratio
+   s_round(L40S) / s_round(RTX PRO 6000) = the median over every (setting, arm) measured on both models (CP-10
+   confirmation runs with every-round evaluation, `--runs log/`, and any smoke arm measured on both), then the frozen
+   x2 margin applies (time limit = max(4 h, 2 x converted seconds per round x rounds), capped at 7 days). This replaces
+   "uses that measurement (flagged)". make_submit.py prints the ratio, the number of pairs and every converted arm,
+   and writes no submit file if a conversion is needed but no pair exists.
+4. **Secondary endpoints** (Yasmeen, 2026-12-22; descriptive, no tests, no new runs): for EVERY arm of every Stage D
+   setting (blocks P, S1, S2, S3 and S4 when run), all reported, none selected: the seed SD of the endpoint (sample SD
+   over seeds), the worst-seed endpoint, rounds-to-target (target = 0.95 x FedHera M2's mean endpoint in the same
+   setting; per run the first evaluated round with test metric >= target; median over the runs that reach it, plus the
+   number that never do; not defined in S3, which has no FedHera M2) and the collapse count (runs with a single
+   predicted class on the test set at an evaluated round > 2, the B4 rule; defined where test prediction statistics
+   are logged, CIFAR-100 and DomainNet-121, reported as n/a for LEDGAR, NI and Dolly-15k). Complete runs of the
+   registered seeds only. `scripts/stage_d/stats.py` (secondary_endpoints) prints them after the families.
+5. **New SECONDARY block S4, "PRISM as a plug-in" (opt-in)**: HETLoRA and FlexLoRA with their server average replaced
+   by the PRISM estimator with the frozen S2 settings (prism_agg adaptive, Kalman, stage2 s2; inclusion probability 1,
+   since their allocation is deterministic; the baseline's own client weights; one tier), arms `hetlora_prism` and
+   `flexlora_prism` (algorithms/engine/ffm_rankhet.py `rankhet_agg: prism`), each against its plain version, on the
+   main settings of CIFAR-100, LEDGAR and DomainNet-121, seeds 10-12: 18 new runs (the plain runs are those of P and
+   S2). Families (same rule as the other secondary families): `hetlora_prism - hetlora` and `flexlora_prism -
+   flexlora`, each Holm across the 3 datasets, pairs (setting, seed) on one device model (S4 runs are separate jobs of
+   the same groups, so the same device model). With PRISM off (prism_agg eq3, no Kalman, no stage2) the plug-in path
+   reproduces the plain baseline (tested). S4 is submitted only with `make_submit.py --include-s4`; its GPU-hours are
+   printed separately (timed by the plain arms' measurements). If S4 is not run, its families are reported as
+   WITHHELD and are not results.
+
