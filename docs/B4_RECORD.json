@@ -10,8 +10,8 @@
  "rule": "docs/PRISM_R.md \"B4 update\": pooled validation (main + budget_3_6_12 + k5, dev seeds 0-4), no collapse, upload bytes <= FedHera M2, per-tier memory <= budget, ties < 0.001 to the simpler method",
  "status": "final",
  "full_pool_rule": "Pre-registered 2026-12-20 (Yasmeen), before the runs exist: pool = main + budget_3_6_12 + k5 x development seeds 0-4, arms fedhera_m2 and fedhera_prismagg_m2, validation accuracy (last-10 mean per run, mean over the 15 runs). The decision (fedhera_prismagg_m2) stands iff its full-pool gain over fedhera_m2 is > 0 and it has no collapse; otherwise FedPRISM r16 (frozen S2, arm fedprism) is the method. Incomplete runs never count; a missing run withholds the check.",
- "stage_d_frozen_sha256": "c9b436cf2c48da88ffdb0f7550052642c9296fa4de990aa6a6ff1ef5ad622cd9",
- "stage_d_registry_sha256": "08721f62e8a19b642d0739da3a9a229fe7946463ded33cfeda0e7e46ec0c9e4f",
+ "stage_d_frozen_sha256": "1952f1cbec3e3c5d4fcabd0204e30f2fbf26b38442774f1db6ac23791e82ab37",
+ "stage_d_registry_sha256": "c3845ab68a3109398634d0594293c727c68c04398668c41880d658c1bb0b0cd1",
  "frozen_date": "2026-12-20",
  "provisional_winner": "fedhera_prismagg_m2",
  "full_pool_result": {
@@ -38,6 +38,18 @@
     "stage_d_registry_sha256": "08721f62e8a19b642d0739da3a9a229fe7946463ded33cfeda0e7e46ec0c9e4f"
    },
    "recorded": "2026-12-22T15:18:31+13:00"
+  },
+  {
+   "date": "2026-12-22",
+   "old": {
+    "stage_d_frozen_sha256": "c9b436cf2c48da88ffdb0f7550052642c9296fa4de990aa6a6ff1ef5ad622cd9",
+    "stage_d_registry_sha256": "08721f62e8a19b642d0739da3a9a229fe7946463ded33cfeda0e7e46ec0c9e4f"
+   },
+   "new": {
+    "stage_d_frozen_sha256": "1952f1cbec3e3c5d4fcabd0204e30f2fbf26b38442774f1db6ac23791e82ab37",
+    "stage_d_registry_sha256": "c3845ab68a3109398634d0594293c727c68c04398668c41880d658c1bb0b0cd1"
+   },
+   "recorded": "2026-12-23T09:49:50+13:00"
   }
  ]
 }
