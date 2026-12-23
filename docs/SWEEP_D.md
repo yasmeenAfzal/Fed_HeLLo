@@ -140,7 +140,8 @@ them, and `--min-hours 4` with `--factor 1.5` keeps the limits as in Stage B1.
 
 ## Amendment 2026-12-23 (CP-10d 0047)
 
-Yasmeen, 2026-12-23, before any sweep run and with no sweep result seen. The sections above already read as amended.
+Yasmeen, 2026-12-23, with no sweep result seen. Wave-1 jobs had been submitted (2026-12-24 08:50) but no wave-1 result
+had been seen; the amendment changes wave 2 and the decision rule only. The sections above already read as amended.
 
 1. **Decision seeds:** new development seeds **15, 16, 17, 18, 19** (validation hold-out, never used before) replace
    seeds 3-4. Wave 2 runs every decision arm fresh on them; nothing from the B4 pool (seeds 3-4) is reused.
