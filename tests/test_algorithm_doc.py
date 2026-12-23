@@ -323,10 +323,13 @@ def _run_variant(overrides, rounds=30, seed=7):
 def test_ablation_points():
     src = (REPO / 'algorithms' / 'engine' / 'ffm_fedhera.py').read_text()
     # A1: FedHera's own sum over every upload, weights over S_t, no renormalisation
-    # (CP-10d 0044: the loop moved into fedhera_server_update; momentum 0 runs the same statements)
+    # (CP-10d 0044: the loop moved into fedhera_server_update; momentum 0 runs the same statements;
+    #  CP-10d 0045: with fedhera_agg_renorm and fedhera_agg_exclude_tail off, A1r / A1x of section 8)
     assert ("if fcfg['fedhera_agg'] == 'fedhera':\n            fedhera_server_update(dense, deltas, w, "
-            "fcfg['server_momentum'], fcfg['server_lr'], momentum_buf)") in src
-    assert ("    if momentum <= 0:\n        for wi, (_, d, _) in zip(w, deltas):\n"
+            "fcfg['server_momentum'], fcfg['server_lr'], momentum_buf,\n"
+            "                                  renorm=fcfg['fedhera_agg_renorm'], "
+            "exclude_tail=fcfg['fedhera_agg_exclude_tail'])") in src
+    assert ("    if momentum <= 0 and not renorm and not exclude_tail:\n        for wi, (_, d, _) in zip(w, deltas):\n"
             "            for k, v in d.items():\n                dense[k] = dense[k] + float(wi) * v\n        return") in src
     base, _ = _run_variant({})
     # A3: s2b closed output = z;  A3': s2j == s2b when pi = 1

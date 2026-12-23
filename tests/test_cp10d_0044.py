@@ -8,7 +8,7 @@ test_s5_real_engine_formulas       main.py on the DomainNet-121 fixture (real ff
                                    exactly that update to Delta W (rounds.jsonl update_norm); the method (S2) differs.
 test_s5_negative_control           a wrong Q rate in the shadow is detected (the check is not vacuous)
 test_s5_section8_formulas_reused   test_algorithm_doc.test_ablation_points on the engine's server branch
-test_s5_registry_hours_devices     18 runs (24 when the reference is not the winner), opt-in, own jobs on the device
+test_s5_registry_hours_devices     80 runs (90 when the reference is not the winner; 0045), opt-in, own jobs on the device
                                    model of the method's group, timed by the reference, printed separately
 test_s5_stats_families             one WITHHELD-until-complete family per ablation arm
 test_record_b4_same_day_suffix     record_b4 --amend accepts 2026-12-23b and refuses an absent heading
@@ -34,13 +34,16 @@ SC = os.path.join(REPO, 'config', 'experiments', 'stage_c')
 ARMS = {'fedhera_prismagg_meanonly': (False, None), 'fedhera_prismagg_s1only': (False, 's1'),
         'fedhera_prismagg_nogate': (True, None)}
 FEDAVGM = {'fedhera_m2_fedavgm': (0.5, 1.0), 'fedhera_m2_fedavgm_m09': (0.9, 0.1)}
+# CP-10d 0045 (amendment 2026-12-23c): three more S5 arms (tests/test_cp10d_0045.py) and seeds 10-14
+NEW_0045 = {'fedhera_prismagg_noshrink', 'fedhera_agg_renorm_only', 'fedhera_agg_exclude_only'}
+ALL_S5 = set(ARMS) | set(FEDAVGM) | NEW_0045
 
 
 def test_s5_configs():
     from mmengine.config import Config
     import registry as R
     mc = R.mc   # scripts/stage_c/make_configs.py (scripts/stage_d has a module of the same name)
-    assert set(mc.S5_ARMS) == set(ARMS) | set(FEDAVGM) and mc.S5_DATASETS == ('cifar100', 'domainnet121')
+    assert set(mc.S5_ARMS) == ALL_S5 and mc.S5_DATASETS == ('cifar100', 'domainnet121')
     for ds in mc.S5_DATASETS:
         d = os.path.join(SC, ds, mc.main_settings()[ds])
         ref = Config.fromfile(os.path.join(d, 'sc_fedhera_prismagg_m2.yaml'))
@@ -146,19 +149,21 @@ def test_s5_registry_hours_devices():
     from mmengine.config import Config
     s5 = R.jobs('fedhera_prismagg_m2', blocks=('P', 'S5'))
     s5 = [j for j in s5 if j['block'] == 'S5']
-    assert len(s5) == 30 and {j['seed'] for j in s5} == {10, 11, 12}
-    assert {j['arm'] for j in s5} == set(ARMS) | set(FEDAVGM) and {j['dataset'] for j in s5} == {'cifar100',
+    assert len(s5) == 80 and {j['seed'] for j in s5} == {10, 11, 12, 13, 14}
+    assert {j['arm'] for j in s5} == ALL_S5 and {j['dataset'] for j in s5} == {'cifar100',
                                                                                                 'domainnet121'}
     for j in s5:
         c = Config.fromfile(os.path.join(REPO, 'config', j['config']))
         assert c.fedhera_tiers == 'native' and c.method == 'fedhera'
+        if j['arm'] in NEW_0045:
+            continue
         if j['arm'] in ARMS:
             assert (c.prism_kalman, c.prism_stage2) == ARMS[j['arm']] and R.timing_arm(j['arm']) == 'fedhera_prismagg_m2'
         else:
             assert (c.server_momentum, c.server_lr) == FEDAVGM[j['arm']] and R.timing_arm(j['arm']) == 'fedhera_m2'
         assert j['setting_key'] == f"{j['dataset']}/{R.MAIN[j['dataset']]}"
     other = [j for j in R.jobs('fedprism', blocks=('P', 'S5')) if j['block'] == 'S5']
-    assert len(other) == 36 and sum(j['arm'] == 'fedhera_prismagg_m2' for j in other) == 6   # reference run by S5
+    assert len(other) == 90 and sum(j['arm'] == 'fedhera_prismagg_m2' for j in other) == 10   # reference run by S5
     for w in ('fedhera_prismagg_m2', 'fedprism'):
         assert not [j for j in R.jobs(w, check=False) if j['block'] == 'S5']               # opt-in
     allb = ('P', 'S1', 'S2', 'S3', 'S5')
@@ -168,7 +173,7 @@ def test_s5_registry_hours_devices():
     strip = lambda js: sorted((j['setting_key'], j['seed'], j['gpu'], tuple(j['arms'])) for j in js)  # noqa: E731
     assert strip([j for j in both if j['blocks'] != ['S5']]) == strip(base)      # S5 changes nothing else
     only = [j for j in both if j['blocks'] == ['S5']]
-    assert sum(len(j['runs']) for j in only) == 30
+    assert sum(len(j['runs']) for j in only) == 80
     dev = {(j['setting_key'], j['seed']): j['gpu'] for j in base if 'fedhera_prismagg_m2' in j['arms']}
     dev_fh = {(j['setting_key'], j['seed']): j['gpu'] for j in base if 'fedhera_m2' in j['arms']}
     assert all(dev[(j['setting_key'], j['seed'])] == j['gpu'] == dev_fh[(j['setting_key'], j['seed'])]
@@ -178,18 +183,18 @@ def test_s5_registry_hours_devices():
     lines = []
     MS.s5_report(only, False, out=lines.append)
     assert lines[0].startswith('block S5 (ablations of the method, FedHera client side, opt-in; NOT included: '
-                               '--include-s5): ') and '30 runs' in lines[0]
+                               '--include-s5): ') and '80 runs' in lines[0]
     assert MS.CUT_ORDER[0] == 'S5'
 
 
 def test_s5_stats_families():
     import stats as ST
     fams = [f for f in ST.families('fedhera_prismagg_m2') if f[0] == 'SECONDARY S5']
-    assert sorted(f[3][0][1] for f in fams) == sorted(set(ARMS) | set(FEDAVGM))
+    assert sorted(f[3][0][1] for f in fams) == sorted(ALL_S5)
     for f in fams:
         assert f[2] == 'fedhera_prismagg_m2' and [m[0].split('/')[0] for m in f[3]] == ['cifar100', 'domainnet121']
         out, complete, have, want = ST.family_rows({}, f[2], f[3])
-        assert not complete and want == 6 and all(r['verdict'] == 'WITHHELD' for r in out)
+        assert not complete and want == 10 and all(r['verdict'] == 'WITHHELD' for r in out)
 
 
 def test_record_b4_same_day_suffix(tmp_path):
@@ -242,7 +247,10 @@ def test_fedavgm_momentum0_is_fedhera_loop_bitwise():
         fedhera_server_update(a, deltas, w)
         assert all(torch.equal(a[k], b[k]) for k in a)
     assert textwrap.indent(textwrap.dedent(OLD_LOOP), '        ') in src     # momentum 0: the same statements
-    assert "fedhera_server_update(dense, deltas, w, fcfg['server_momentum'], fcfg['server_lr'], momentum_buf)" in src
+    assert ("fedhera_server_update(dense, deltas, w, fcfg['server_momentum'], fcfg['server_lr'], momentum_buf,\n"
+            "                                  renorm=fcfg['fedhera_agg_renorm'], exclude_tail=fcfg['fedhera_agg_exclude_tail'])"
+            ) in src                                                     # CP-10d 0045: two flags, default off
+    assert "    if momentum <= 0 and not renorm and not exclude_tail:\n" in src
 
 
 def test_fedavgm_formula_unit():

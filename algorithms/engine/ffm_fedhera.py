@@ -48,7 +48,8 @@ from .ffm_fedavg_depthffm_fim import vit_collate_fn
 from .ffm_prism import (_cfg, _args_dict, _load_partition_with_holdout, LocalUpdateExactFreeze, VAL_HOLDOUT_SEED)
 
 FEDHERA_DEFAULTS = dict(fedhera_tiers='matched', fedhera_safety=None, fedhera_atw=True, fedhera_atw_temperature=2.0,
-                        fedhera_r0=8, fedhera_agg='fedhera')
+                        fedhera_r0=8, fedhera_agg='fedhera',
+                        fedhera_agg_renorm=False, fedhera_agg_exclude_tail=False)   # CP-10d 0045 (S5), FedHera sum only
 _MOD_RE = re.compile(r'layer\.(\d+)\.attention\.attention\.(query|value)$')
 # CP-10d 0030: the same modules in BERT (LEDGAR) and the two causal LMs (LLaMA-style, OPT); used only off CIFAR-100
 _MOD_RE_EXT = re.compile(r'layers?\.(\d+)\.(?:attention\.attention|attention\.self|self_attn)\.(query|value|q_proj|v_proj)$')
@@ -71,23 +72,42 @@ def _fh_cfg(args):
         raise ValueError('server_lr without server_momentum is not defined in the FedHera port')
     if c['server_momentum'] > 0.0 and c['fedhera_agg'] != 'fedhera':
         raise ValueError("server_momentum (FedAvgM) is defined with fedhera_agg 'fedhera' only")
+    c['fedhera_agg_renorm'], c['fedhera_agg_exclude_tail'] = bool(c['fedhera_agg_renorm']), bool(c['fedhera_agg_exclude_tail'])
+    if (c['fedhera_agg_renorm'] or c['fedhera_agg_exclude_tail']) and c['fedhera_agg'] != 'fedhera':
+        raise ValueError("fedhera_agg_renorm / fedhera_agg_exclude_tail are defined with fedhera_agg 'fedhera' only")
     return c
 
 
-def fedhera_server_update(dense, deltas, w, momentum=0.0, server_lr=1.0, buf=None):
+def fedhera_server_update(dense, deltas, w, momentum=0.0, server_lr=1.0, buf=None, renorm=False, exclude_tail=False):
     """FedHera's server rule (fedhera_agg 'fedhera'), in place on `dense`: Delta W += sum_i w_i Delta_i over every upload.
     momentum > 0 (CP-10d 0044): FedAvgM on that sum, b = momentum b + sum (b = sum the first time; `buf` holds b per
     module), Delta W += server_lr b for every module (modules without uploads: sum 0, b decays and is still applied, as
-    the FedPRISM engine's FedAvgM)."""
-    if momentum <= 0:
+    the FedPRISM engine's FedAvgM).
+    CP-10d 0045 (S5, the two changes of PRISM's mean against FedHera's sum, per module k; deltas carry r_main per client):
+      exclude_tail  only clients with r_main_ik > 0 enter the sum of module k (tail-only uploads left out);
+      renorm        the weights of module k are renormalised over the clients entering it, w_i / sum w_j;
+    both = PRISM's contributor-renormalised mean (ALGORITHM.md A5'). Off (default): the statements below run unchanged."""
+    if momentum <= 0 and not renorm and not exclude_tail:
         for wi, (_, d, _) in zip(w, deltas):
             for k, v in d.items():
                 dense[k] = dense[k] + float(wi) * v
         return
     step = {k: torch.zeros_like(v) for k, v in dense.items()}
-    for wi, (_, d, _) in zip(w, deltas):
-        for k, v in d.items():
-            step[k] = step[k] + float(wi) * v
+    if renorm or exclude_tail:
+        for k in dense:
+            rows = [(float(wi), d[k]) for wi, (_, d, rm) in zip(w, deltas)
+                    if k in d and (not exclude_tail or rm[k] > 0)]
+            tot = sum(wi for wi, _ in rows) if renorm else 1.0
+            for wi, v in rows:
+                step[k] = step[k] + (wi / tot) * v
+    else:
+        for wi, (_, d, _) in zip(w, deltas):
+            for k, v in d.items():
+                step[k] = step[k] + float(wi) * v
+    if momentum <= 0:
+        for k in dense:
+            dense[k] = dense[k] + step[k]
+        return
     for k in dense:
         buf[k] = momentum * buf[k] + step[k] if k in buf else step[k]
         dense[k] = dense[k] + float(server_lr) * buf[k]
@@ -339,7 +359,8 @@ def ffm_fedhera(args):
         w = w / w.sum()
         contrib = {}
         if fcfg['fedhera_agg'] == 'fedhera':
-            fedhera_server_update(dense, deltas, w, fcfg['server_momentum'], fcfg['server_lr'], momentum_buf)
+            fedhera_server_update(dense, deltas, w, fcfg['server_momentum'], fcfg['server_lr'], momentum_buf,
+                                  renorm=fcfg['fedhera_agg_renorm'], exclude_tail=fcfg['fedhera_agg_exclude_tail'])
         else:
             for k in keys:
                 rows = [(wi, d[k]) for wi, (_, d, rm) in zip(w, deltas) if k in d and rm[k] > 0]

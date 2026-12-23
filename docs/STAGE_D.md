@@ -291,3 +291,52 @@ result seen. Reason: a pre-registered ablation of the method on its own client s
    independent shadow. The engine applies exactly that update. `test_ablation_points` is reused on the engine's
    server branch. The momentum controls equal $b_t=m\,b_{t-1}+s_t$, $\Delta W\mathrel{+}=\eta_s b_t$ on the real
    engine path, recomputed independently from each round's uploads.
+
+## Amendment 2026-12-23c
+
+CP-10d 0045 (Yasmeen, 2026-12-23), written before any Stage D run (none has been submitted) and with no Stage D
+result seen. Reason: complete the S5 ablation of the method, so that each part is removed one at a time and the
+"mean only" step is split into its two changes against FedHera's sum. This is the third amendment of 2026-12-23; it
+carries the suffix "c". Recorded by `python scripts/stage_d/record_b4.py --amend 2026-12-23c`.
+
+1. **S5 seeds: 10-14 for every S5 arm** (amendment 2026-12-23b had 10-12). Settings unchanged: the main settings of
+   CIFAR-100 (pat10_roc631) and DomainNet-121 (pat15d1_roc631).
+2. **Three new S5 arms.** Each differs from its base config in one key only. Markers refer to docs/ALGORITHM.md
+   section 8.
+
+   | arm | base | key changed | marker | the server step becomes | question it answers |
+   |---|---|---|---|---|---|
+   | `fedhera_prismagg_noshrink` | `sc_fedhera_prismagg_m2.yaml` (the method) | `prism_stage2: s2b` | A3 | gate closed: the raw contributor mean $z$ instead of $\kappa z$; gate open, Kalman filter and initialisation round unchanged | how much the method loses without the S1 shrinkage (full minus one part, leave-one-out) |
+   | `fedhera_agg_renorm_only` | `sc_fedhera_m2.yaml` (FedHera) | `fedhera_agg_renorm: true` | A1r | $\Delta W_k\mathrel{+}=\sum_{i\in U_k}\frac{\omega_i}{\sum_{U_k}\omega}\Delta_{ik}$ over the uploaders $U_k$ of module $k$ ($r^{\mathrm{tot}}_{ik}>0$), tail-only uploads kept | does renormalising FedHera's weights per module alone change accuracy |
+   | `fedhera_agg_exclude_only` | `sc_fedhera_m2.yaml` (FedHera) | `fedhera_agg_exclude_tail: true` | A1x | $\Delta W_k\mathrel{+}=\sum_{i:\,r^{\mathrm{main}}_{ik}>0}\omega_i\Delta_{ik}$, $\omega_i$ over $S_t$ not renormalised | does leaving out tail-only uploads alone change accuracy |
+
+   - Both changes together are the S5 arm `fedhera_prismagg_meanonly` (A5′), so A1 → A1r / A1x → A5′ → A5 → A4 →
+     method, and the method minus each of shrinkage (A3), Kalman (A5) and gate (A4), are all on the same seeds.
+   - **Stated before any run:** A1r is identical to `fedhera_m2` in every round where every selected client uploads
+     every module ($\sum_{U_k}\omega=1$), and A1x is identical in every round with no tail-only upload
+     ($r^{\mathrm{main}}_{ik}=0<r^{\mathrm{tot}}_{ik}$). On the CPU test fixture neither happens, so there both arms
+     equal FedHera. A null result for A1r or A1x is reported as such, with the fraction of rounds where its condition
+     arose (rounds.jsonl `ranks_by_tier.modules_trained` against the number of modules).
+3. **New code:** two flags of `algorithms/engine/ffm_fedhera.py` `fedhera_server_update`, `fedhera_agg_renorm` and
+   `fedhera_agg_exclude_tail` (FEDHERA_DEFAULTS false). Both off: the statements of amendment 2026-12-23b run
+   unchanged, bit for bit, in every existing FedHera arm. Either flag is refused unless `fedhera_agg: fedhera`.
+   Values are fixed; nothing is tuned.
+4. **Runs:** S5 has 8 arms × 2 settings × 5 seeds = **80 runs** while `fedhera_prismagg_m2` is the B4 winner (its
+   seeds 10-14 are then P runs), and **90** if the full-pool check makes FedPRISM r16 the method (S5 then runs the
+   reference itself, 10 more runs). This amendment adds 50 of them: the 3 new arms on seeds 10-14 (30) and seeds
+   13-14 of the 5 arms of 2026-12-23b (20). The counts of section Runs and of amendment 2026-12-23 are unchanged;
+   S5 stays outside the total and opt-in (`make_submit.py --include-s5`).
+5. **GPU-hours:** `make_submit.py` prints them from the measured smoke times, which exist only on Aoraki: a line per
+   S5 arm, the S5 total, and the line `S5 added by amendment 2026-12-23c (...)` with its runs and expected / reserved
+   GPU-hours. A packed job's hours are shared equally among its runs. Devices, times and the cut order are those of
+   amendment 2026-12-23b item 2: the new arms are timed by their base arm (`fedhera_prismagg_m2` for noshrink,
+   `fedhera_m2` for the two flag arms).
+6. **Statistics (SECONDARY S5):** one family per S5 arm (now 8), `fedhera_prismagg_m2` − arm, across the 2 settings,
+   with Holm across the 8 families and the rule of amendment 2026-12-23b item 3. A family is WITHHELD until all 10
+   pairs (2 settings × 5 seeds) are complete.
+7. **Checks** (tests/test_cp10d_0045.py, CPU): the configs differ from their base in the one key; the flags match
+   their formulas on synthetic uploads with tail-only and skipped modules, and both together equal PRISM's
+   mean-only estimate; on the real engine path (main.py, DomainNet-121 fixture) every server update of the two flag
+   arms equals its formula recomputed independently, both as allocated and with tail-only and skipped uploads forced
+   in the probe's allocation; every PRISM step of the noshrink arm equals an independent shadow of the gate, the
+   Kalman filter and the closed-gate raw mean, with the gate seen both open and closed.

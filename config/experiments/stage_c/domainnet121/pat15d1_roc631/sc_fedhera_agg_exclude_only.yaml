@@ -1,0 +1,4 @@
+_base_ : ['./sc_fedhera_m2.yaml']
+# Stage D block S5 (ablation A1x of docs/ALGORITHM.md section 8): FedHera M2's sum without tail-only uploads (r_main = 0), weights w_i over S_t not renormalised.
+# Identical to sc_fedhera_m2.yaml (FedHera M2 client side) except these flags.
+fedhera_agg_exclude_tail: true

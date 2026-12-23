@@ -184,6 +184,19 @@ def s5_report(s5, included, out=print):
     _opt_in_report('S5', 'ablations of the method, FedHera client side', '--include-s5',
                    'times of each arm\'s base arm (fedhera_prismagg_m2 or fedhera_m2): same client work', s5, included,
                    out)
+    # CP-10d 0045: per arm, and what amendment 2026-12-23c added (new arms, seeds 13-14) over 0044's block (GPU-hours of
+    # a packed job are shared equally by its runs)
+    per, added = defaultdict(lambda: [0, 0.0, 0.0]), [0, 0.0, 0.0]
+    for j in s5:
+        for r in j['runs']:
+            share = [1, (j['expected_h'] or 0.0) / len(j['runs']), (j['limit_h'] or 0.0) / len(j['runs'])]
+            per[r['arm']] = [x + y for x, y in zip(per[r['arm']], share)]
+            if r['arm'] not in R.S5_ARMS_0044 or r['seed'] not in R.S5_SEEDS_0044:
+                added = [x + y for x, y in zip(added, share)]
+    for arm, (n, e, r) in sorted(per.items()):
+        out(f'  S5 arm {arm}: {n} runs, expected {e:.1f} / reserved {r:.1f} GPU-h')
+    out(f'  S5 added by amendment 2026-12-23c (arms noshrink / renorm_only / exclude_only, seeds 13-14 of the 0044 '
+        f'arms): {added[0]} runs, expected {added[1]:.1f} / reserved {added[2]:.1f} GPU-h')
 
 
 def _opt_in_report(block, what, flag, timing, s4, included, out):

@@ -9,7 +9,7 @@ PRIMARY: one family per baseline B in registry.PRIMARY_BASELINES (fedhello_origi
 SECONDARY (same rule, each family Holm across its settings): S1 per baseline across the other splits / RoC 1:1:1 of all
   datasets; S2 per other baseline across the 5 main settings; S3 per reference across the CIFAR CP-10 settings;
   S4 (opt-in) plug-in - plain arm; S5 (opt-in, CP-10d 0044) fedhera_prismagg_m2 - each ablation arm across the
-  CIFAR-100 and DomainNet-121 main settings, seeds 10-12.
+  CIFAR-100 and DomainNet-121 main settings, seeds 10-14 (amendment 2026-12-23c; 8 arms).
 A family's verdicts are WITHHELD until every pre-registered pair of it is complete (Holm needs the whole family).
 Best-over-rounds differences are reported next to the endpoint (not part of a verdict). FedPRISM = the recorded B4
 winner (docs/B4_RECORD.json); the analysis refuses to run without it.

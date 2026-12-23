@@ -45,10 +45,15 @@ S4_SEEDS = [10, 11, 12]
 # the momentum controls A1m (FedHera M2 + FedAvgM m0.5 / lr1.0 and m0.9 / lr0.1) against fedhera_prismagg_m2 (the
 # reference; its seeds 10-12 are P runs when it is the B4 winner, else S5 runs them) on the CIFAR-100 and DomainNet-121
 # main settings, seeds 10-12. Each arm is timed and placed by its base arm (same client work).
+# CP-10d 0045 (amendment 2026-12-23c): + fedhera_prismagg_noshrink (A3), fedhera_agg_renorm_only (A1r),
+# fedhera_agg_exclude_only (A1x); seeds 10-14 for every S5 arm.
 S5_DATASETS = list(mc.S5_DATASETS)
 S5_REFERENCE = mc.S5_REFERENCE
 S5_ARMS = list(mc.S5_ARMS)
-S5_SEEDS = [10, 11, 12]
+S5_SEEDS = [10, 11, 12, 13, 14]       # CP-10d 0045 (amendment 2026-12-23c): was 10-12 (0044)
+S5_SEEDS_0044 = [10, 11, 12]          # the block as amendment 2026-12-23b registered it (make_submit's 'added' line)
+S5_ARMS_0044 = ['fedhera_prismagg_meanonly', 'fedhera_prismagg_s1only', 'fedhera_prismagg_nogate', 'fedhera_m2_fedavgm',
+                'fedhera_m2_fedavgm_m09']
 OPT_IN = ('S4', 'S5')                  # blocks that are their own jobs and are submitted only when named
 
 

@@ -248,6 +248,13 @@ S5_ARMS = {
                            'fedhera_m2', {'server_momentum': 0.5, 'server_lr': 1.0}),
     'fedhera_m2_fedavgm_m09': ('A1m', 'FedHera M2 aggregation with server momentum 0.9, server lr 0.1 on the dense update',
                                'fedhera_m2', {'server_momentum': 0.9, 'server_lr': 0.1}),
+    # CP-10d 0045 (amendment 2026-12-23c): leave-one-out of the shrinkage, and the two changes of PRISM's mean
+    'fedhera_prismagg_noshrink': ('A3', 'the method with the closed gate applying the raw mean (S2b): full minus the S1 '
+                                  'shrinkage', S5_REFERENCE, {'prism_stage2': 's2b'}),
+    'fedhera_agg_renorm_only': ('A1r', "FedHera M2's sum with the weights of each module renormalised over its uploaders "
+                                '(tail-only uploads kept)', 'fedhera_m2', {'fedhera_agg_renorm': True}),
+    'fedhera_agg_exclude_only': ('A1x', "FedHera M2's sum without tail-only uploads (r_main = 0), weights w_i over S_t "
+                                 'not renormalised', 'fedhera_m2', {'fedhera_agg_exclude_tail': True}),
 }
 
 
