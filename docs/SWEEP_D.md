@@ -1,7 +1,8 @@
 # Development sweep D: can the method be improved fairly before Stage D? (CP-10d 0046)
 
 Pre-registered 2026-12-23, before any sweep run, with no Stage D run submitted and no Stage D result seen.
-Development only: CIFAR-100 setting `main`, development seeds 0-4, validation hold-out. No claim of the paper comes
+Development only: CIFAR-100 setting `main`, development seeds 0-2 (wave 1) and new development seeds 15-19 (wave 2,
+amendment below), validation hold-out. No claim of the paper comes
 from this sweep; claims come only from the Stage D fresh-seed confirmation (seeds 10-14), run once, method frozen.
 Nothing here may change after the first sweep run starts. Nothing is run by Claude; Yasmeen submits.
 
@@ -10,6 +11,10 @@ Nothing here may change after the first sweep run starts. Nothing is run by Clau
 The development results so far (docs/b4/prism_r_report.txt, seeds 0-2): the method (`fedhera_prismagg_m2`) scores
 67.6 % pooled validation against 66.8 % for FedHera M2 (`fedhera_m2`), +0.84 points; on `main` alone about +0.4, with
 seed 2 a loss (67.2 vs 69.1). FedHera M2's own seed-to-seed spread on `main` is about 5 points (64.1 / 67.2 / 69.1).
+The B4 full-pool check (docs/PRISM_R.md, seeds 0-4, settings main, budget_3_6_12 and k5), as reported by Yasmeen on
+2026-12-23: **+2.44 points pooled** for the method over FedHera M2, **main +1.3**, **k5 +4.1**. (That output is not
+in this repository; `record_b4.py --finalize` records it.) So the server-side gain is about 1 point on `main` and
+largest on k5.
 The two arms share FedHera's client side and differ only in the server aggregation, which so far moves accuracy by
 about one point. Yasmeen's target is a gap of at least 5 points. This sweep asks, one change at a time, (1) how
 much headroom exists at all, (2) whether FedHera itself gains from tuning, and (3) whether a client-side change,
@@ -62,10 +67,11 @@ effect alone, the server effect alone, both, and the interaction.
 **Equal tuning.** FedHera gets 3 lr values and, as FedHera-D, the same 3 beta values as PRISM-D; the method's own lr
 is not tuned (it uses FedHera's chosen lr in wave 2), which can only favour FedHera.
 
-**Wave 2, seeds 3, 4 (decision seeds, not used by any wave-1 choice):** at FedHera's chosen lr, the four arms
-FedHera, FedHera-D at its chosen beta, PRISM, PRISM-D at its chosen beta (duplicates dropped; runs of
-`fedhera_m2` / `fedhera_prismagg_m2` at lr 0.01 from the B4 full pool are reused). The configs of every lr x beta
-combination exist already (24 files), so wave 2 needs no new file.
+**Wave 2, seeds 15, 16, 17, 18, 19 (amendment 2026-12-23: new development seeds, validation hold-out, never used
+before; not used by any wave-1 choice):** at FedHera's chosen lr, the four arms FedHera, FedHera-D at its chosen
+beta, PRISM, PRISM-D at its chosen beta (duplicates dropped). **Every decision arm runs fresh on these seeds**; no run
+of the B4 pool (seeds 3-4) or of any earlier stage is reused. At most 4 arms x 5 seeds = 20 runs. The configs of every
+lr x beta combination exist already (24 files), so wave 2 needs no new file.
 
 ## Pre-registered rules (scripts/analysis/sweep_d.py)
 
@@ -76,9 +82,10 @@ combination exist already (24 files), so wave 2 needs no new file.
 - **Wave-1 choices** (pooled over seeds 0-2): lr_F = FedHera's best of {0.01, 0.005, 0.02} (ties to that order);
   beta_F = FedHera-D's best of {0, 0.25, 0.5, 0.75} at lr 0.01; beta_P = PRISM-D's best of the same (ties to the
   smaller beta; beta 0 means the client change is dropped).
-- **Decision** (seeds 3, 4, `report --final`): candidate = PRISM at (lr_F, beta_P). It is **adopted** as the method
-  iff its mean score minus that of the **stronger** of FedHera (lr_F) and FedHera-D (lr_F, beta_F) on seeds 3-4 is
-  ≥ 1.0 point (the Stage D margin) and it does not collapse. If the candidate is the frozen method itself
+- **Decision** (seeds 15-19, `report --final`): candidate = PRISM at (lr_F, beta_P). It is **adopted** as the
+  method iff, against the **stronger** (higher mean on seeds 15-19) of FedHera (lr_F) and FedHera-D (lr_F, beta_F):
+  its mean score over the 5 seeds is ≥ 1.0 point higher (the Stage D margin), AND the one-sided paired t-test of
+  candidate > that arm over the 5 seeds has p < 0.05 (df 4), AND it does not collapse. If the candidate is the frozen method itself
   (lr_F = 0.01 and beta_P = 0), nothing changes. Otherwise the frozen method stays and the result is reported.
 - **Headroom (step H)** is reported, not a rule: `fedhera_m2_top − fedhera_m2` and `fedhera_m2_top_iid −
   fedhera_m2` in points. If the top-tier arm is less than 5 points above FedHera M2, a 5-point gain over FedHera M2 on
@@ -89,8 +96,8 @@ combination exist already (24 files), so wave 2 needs no new file.
 ## Order and how Stage D is handled
 
 1. Patch 0045 (S5 amendment 2026-12-23c) applies first; it pre-registers ablations and changes no run.
-2. The B4 full-pool check (docs/PRISM_R.md, 2026-12-20) is unchanged and may run alongside wave 1. Its seeds 3-4
-   runs of `fedhera_m2` / `fedhera_prismagg_m2` on `main` are also wave-2 runs (development seeds, reused, stated).
+2. The B4 full-pool check (docs/PRISM_R.md, 2026-12-20) is unchanged. Its runs are not used by the sweep's
+   decision (wave 2 runs on seeds 15-19 only).
 3. Wave 1, then `report`, then wave 2, then `report --final`.
 4. **Hold Stage D until step 3 ends.**
    - NOT ADOPTED or no change: Stage D goes ahead as frozen (patches up to 0045); this sweep is reported as a
@@ -114,6 +121,8 @@ python scripts/analysis/plan_cp10_hours.py --groups main:0,1,2 --arms fedhera_m2
             fedhera_m2_lr02=fedhera_m2 fedhera_m2_d025=fedhera_m2 fedhera_m2_d05=fedhera_m2 fedhera_m2_d075=fedhera_m2 \
             fedhera_prismagg_m2_d025=fedhera_prismagg_m2 fedhera_prismagg_m2_d05=fedhera_prismagg_m2 \
             fedhera_prismagg_m2_d075=fedhera_prismagg_m2
+python scripts/analysis/sweep_d.py hours wave1 log/       # 30 runs, 15 packed jobs, expected / reserved GPU-h
+python scripts/analysis/sweep_d.py hours wave2 log/       # up to 20 runs, 10 packed jobs (seeds 15-19)
 python scripts/analysis/sweep_d.py submit wave1 log/      # writes submit_sweep_d_wave1.sh (15 packed jobs)
 bash submit_sweep_d_wave1.sh
 # after wave 1:
@@ -128,3 +137,21 @@ top-tier (16, 64) clients, so the top-tier arms do not raise the peak; FedHera-D
 module. The packed-job guard of submit_cp10.sh (2 arms, 18.5 GB each) is unchanged. The top-tier arms train more
 columns per client on average, so their rounds take longer than M2's; the planner's proxy times are a lower bound for
 them, and `--min-hours 4` with `--factor 1.5` keeps the limits as in Stage B1.
+
+## Amendment 2026-12-23 (CP-10d 0047)
+
+Yasmeen, 2026-12-23, before any sweep run and with no sweep result seen. The sections above already read as amended.
+
+1. **Decision seeds:** new development seeds **15, 16, 17, 18, 19** (validation hold-out, never used before) replace
+   seeds 3-4. Wave 2 runs every decision arm fresh on them; nothing from the B4 pool (seeds 3-4) is reused.
+2. **Decision rule:** the same 1.0-point margin, now on the mean over the 5 seeds, **and** a one-sided paired t-test
+   (candidate > stronger FedHera arm, df 4) with p < 0.05. Both must hold, plus no collapse.
+3. **Why:** the B4 full-pool result (+2.44 pooled; main +1.3, k5 +4.1; seeds 0-4) is quoted next to the seeds 0-2
+   result.
+4. **GPU-hours:** `sweep_d.py hours wave2 log/` prints wave 2 with the 5 seeds. With the wave-1 choice not yet known
+   it prints the bound for 4 distinct arms: **20 runs, 10 packed jobs (2 arms per GPU), 70 GPU-h reserved at
+   TIME 07:00:00**; the expected hours come from the measured run times of `fedhera_m2` / `fedhera_prismagg_m2` on
+   `main` in log/ (per job the longer of its two runs). Wave 1 is unchanged: 30 runs, 15 packed jobs, 105 GPU-h
+   reserved. Expected hours need the logs on Aoraki and are not computed here.
+5. Code: scripts/analysis/sweep_d.py (WAVE2_SEEDS, ALPHA, paired_t, hours); tests/test_cp10d_0046.py
+   (test_report_rules, test_hours). Nothing else changes.

@@ -240,5 +240,37 @@ def test_report_rules():
         S.report(_fake_runs(full, collapse={('fedhera_prismagg_m2_d075', 1)}), final=True, out=lines.append)
         assert any(verdict in x for x in lines) and not any(('NOT ADOPTED' if verdict == 'ADOPT' else '-> ADOPT') in x
                                                             for x in lines)
+    # amendment 2026-12-23 (0047): the margin AND a one-sided paired t-test over the 5 new seeds
+    assert S.WAVE2_SEEDS == [15, 16, 17, 18, 19] and not set(S.WAVE2_SEEDS) & set(range(15))
+    noisy = dict(w1)
+    noisy.update({(a, k): 0.66 for a in ['fedhera_m2_lr005', 'fedhera_prismagg_m2_lr005'] for k in S.WAVE2_SEEDS})
+    for diffs, verdict in (([0.03, -0.01, 0.04, -0.005, 0.02], 'NOT ADOPTED'),       # mean +1.5, p ~ 0.13
+                           ([0.012, 0.014, 0.011, 0.016, 0.013], '-> ADOPT')):          # mean +1.3, p < 0.001
+        noisy.update({('fedhera_prismagg_m2_lr005_d05', k): 0.66 + d for k, d in zip(S.WAVE2_SEEDS, diffs)})
+        lines = []
+        S.report(_fake_runs(noisy, collapse={('fedhera_prismagg_m2_d075', 1)}), final=True, out=lines.append)
+        assert any(verdict in x for x in lines), lines[-4:]
+        assert any('one-sided paired t' in x for x in lines)
+    from scipy.stats import ttest_rel
+    sc = {'a': {k: 0.66 + d for k, d in zip(S.WAVE2_SEEDS, [0.03, -0.01, 0.04, -0.005, 0.02])},
+          'b': {k: 0.66 for k in S.WAVE2_SEEDS}}
+    t, p = S.paired_t(sc, 'a', 'b', S.WAVE2_SEEDS)
+    ref = ttest_rel([sc['a'][k] for k in S.WAVE2_SEEDS], [sc['b'][k] for k in S.WAVE2_SEEDS])
+    assert t == pytest.approx(ref.statistic) and p == pytest.approx(ref.pvalue / 2) and 0.05 < p < 0.2
     sub, _ = S.submit_lines(_fake_runs(base), S.wave1_arms(), S.WAVE1_SEEDS)
     assert len(sub) == 15 and all('GPU=L40S SETTING=main' in x and 'PACK=1' in x for x in sub)
+
+
+def test_hours():
+    base = {('fedhera_m2', k): 0.66 for k in range(3)}
+    base.update({('fedhera_prismagg_m2', k): 0.67 for k in range(3)})
+    runs = _fake_runs(base)
+    for (_, a, k), r in runs.items():
+        r['rounds'] = [{'times_s': {'round': 36.0 if a == 'fedhera_m2' else 72.0}} for _ in range(100)]   # 1 h / 2 h
+    lines = []
+    n, jobs, exp, res = S.hours(runs, 'wave2', out=lines.append)                 # wave 1 not complete: the bound
+    assert (n, jobs, res) == (20, 10, 70.0) and exp == pytest.approx(5 * 1.0 + 5 * 2.0)
+    assert 'bound with 4 distinct arms' in lines[0]
+    n, jobs, exp, res = S.hours(runs, 'wave1', out=lines.append)
+    assert (n, jobs, res) == (30, 15, 105.0) and exp == pytest.approx(3 * (1 + 1 + 1 + 2 + 2))
+    assert S.hours({}, 'wave2', out=lines.append)[2] is None and 'n/a' in lines[-1]

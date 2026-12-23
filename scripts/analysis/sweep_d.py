@@ -6,6 +6,7 @@ Reads log/ only (CPU, seconds); submits nothing.
   python scripts/analysis/sweep_d.py report log/              # step H, step T, step C tables and the wave-2 choice
   python scripts/analysis/sweep_d.py submit wave2 log/        # after wave 1: the wave-2 lines for the chosen values
   python scripts/analysis/sweep_d.py report log/ --final      # after wave 2: the pre-registered decision
+  python scripts/analysis/sweep_d.py hours wave1|wave2 log/   # runs, packed jobs, expected / reserved GPU-hours
 
 Score of a run: the mean validation accuracy of its last 10 rounds (select_cp10.last10); collapse: any round > 2 with
 val_stats.n_classes_pred == 1. Setting main (CIFAR-100, pat-10, RoC 6:3:1, layer budgets 6/9/12, 100 rounds).
@@ -22,7 +23,7 @@ sys.path.insert(0, str(HERE))
 CONF_DIR = REPO / 'config' / 'experiments' / 'fedprism_cp10' / 'main'
 SETTING = 'main'
 WAVE1_SEEDS = [0, 1, 2]
-WAVE2_SEEDS = [3, 4]
+WAVE2_SEEDS = [15, 16, 17, 18, 19]   # amendment 2026-12-23 (CP-10d 0047): new development seeds, never used before
 LRS = [0.005, 0.01, 0.02]          # FedHera's local learning rate grid (0.01: the current value of every arm)
 BETAS = [0.0, 0.25, 0.5, 0.75]     # FedHera-D strength; 0 = the plain client
 FAMILIES = {'fedhera_m2': "FedHera's sum", 'fedhera_prismagg_m2': 'PRISM (the frozen method)'}
@@ -30,6 +31,7 @@ HEADROOM = {'fedhera_m2_top': ('every client in the top tier (16, 64)', {'hetero
             'fedhera_m2_top_iid': ('every client in the top tier, IID data', {'heterogeneous_group': '[0, 0, 1]',
                                                                              'iid': '1'})}
 MARGIN = 0.010
+ALPHA = 0.05      # amendment 2026-12-23: one-sided paired t-test over the wave-2 seeds
 TIME = '07:00:00'
 
 
@@ -235,13 +237,13 @@ def report(runs, final=False, out=print):
         return None
     out(f'\n-- wave-1 choice (pre-registered): lr_F = {ch["lr_F"]}, beta_F = {ch["beta_F"]} (FedHera-D), '
         f'beta_P = {ch["beta_P"]} (PRISM-D)')
-    out('   wave-2 arms (seeds 3, 4): ' + ', '.join(wave2_arms(ch)))
+    out(f'   wave-2 arms (seeds {",".join(map(str, WAVE2_SEEDS))}): ' + ', '.join(dict.fromkeys(wave2_arms(ch))))
     if not final:
         return ch
     w2 = list(dict.fromkeys(wave2_arms(ch)))
     sc2, coll2, prob2 = scores(runs, w2, WAVE2_SEEDS)
     prob2 += device_problems(runs, w2, WAVE2_SEEDS)
-    out('\n-- wave 2 (decision seeds 3, 4)')
+    out(f'\n-- wave 2 (decision seeds {",".join(map(str, WAVE2_SEEDS))}, every arm run fresh on them)')
     if prob2:
         for p in prob2:
             out('  ' + p)
@@ -256,8 +258,10 @@ def report(runs, final=False, out=print):
             f'{",".join(coll2.get(a, [])) or "no collapse"}')
     g = pooled(sc2, cand, WAVE2_SEEDS) - pooled(sc2, fb, WAVE2_SEEDS)
     gs = pooled(sc2, pr_d, WAVE2_SEEDS) - pooled(sc2, fh_d, WAVE2_SEEDS)
-    ok = g >= MARGIN and cand not in coll2
-    out(f'  candidate {cand} - strongest FedHera arm {fb}: {100 * g:+.2f} points (margin {100 * MARGIN:.1f})')
+    t, p = paired_t(sc2, cand, fb, WAVE2_SEEDS)
+    ok = g >= MARGIN and p < ALPHA and cand not in coll2
+    out(f'  candidate {cand} - strongest FedHera arm {fb}: {100 * g:+.2f} points (margin {100 * MARGIN:.1f}); '
+        f'one-sided paired t = {t:.3f}, p = {p:.4f} (needs < {ALPHA})')
     out(f'  server part (each family at its own chosen beta): {pr_d} - {fh_d}: {100 * gs:+.2f} points')
     if cand == 'fedhera_prismagg_m2':
         out('  -> the chosen PRISM arm is the frozen method itself: NO CHANGE; Stage D goes ahead as frozen')
@@ -266,6 +270,64 @@ def report(runs, final=False, out=print):
     else:
         out('  -> NOT ADOPTED: the frozen method stays; this result is reported')
     return ch
+
+
+def paired_t(sc, a, b, seeds):
+    """One-sided paired t-test of a > b over the seeds: (t, p), df = n - 1. Zero spread: p 0 if the mean
+    difference is > 0, else 1."""
+    from scipy.stats import t as student_t
+    d = np.asarray([sc[a][k] - sc[b][k] for k in seeds], dtype=float)
+    sd = float(d.std(ddof=1))
+    if sd == 0:
+        return (float('inf') if d.mean() > 0 else float('-inf')), (0.0 if d.mean() > 0 else 1.0)
+    t = float(d.mean() / (sd / np.sqrt(len(d))))
+    return t, float(student_t.sf(t, len(d) - 1))
+
+
+def _hours(t):
+    h, m, s = (int(x) for x in t.split(':'))
+    return h + m / 60 + s / 3600
+
+
+def run_hours(runs, a):
+    """Measured wall hours of one complete run of `a`'s plain family arm (fedhera_m2 or fedhera_prismagg_m2) on
+    setting main, mean over its runs: the sum of rounds.jsonl times_s.round. None without such runs."""
+    fam = 'fedhera_prismagg_m2' if a.startswith('fedhera_prismagg_m2') else 'fedhera_m2'
+    v = [sum((r.get('times_s') or {}).get('round', 0.0) for r in run['rounds']) / 3600.0
+         for (s, arm_, _), run in runs.items() if s == SETTING and arm_ == fam and run['complete'] and run['rounds']]
+    return (float(np.mean(v)), fam, len(v)) if v else (None, fam, 0)
+
+
+def hours(runs, wave, out=print):
+    """Runs, packed jobs (2 arms per job, per seed) and GPU-hours of a wave: expected = per job the longer of its
+    two runs' measured family times (they share one GPU); reserved = jobs x TIME. Before wave 1 is complete the wave-2
+    arms are not known: the bound with 4 distinct arms is printed."""
+    if wave == 'wave1':
+        arms, seeds, note = wave1_arms(), WAVE1_SEEDS, ''
+    else:
+        ch, _, _ = wave1_choice(runs, out=lambda x: None)
+        if ch is None:
+            arms, note = ['fedhera_m2_x', 'fedhera_m2_d_x', 'fedhera_prismagg_m2_x', 'fedhera_prismagg_m2_d_x'], \
+                ' (wave 1 not complete: bound with 4 distinct arms)'
+        else:
+            arms, note = list(dict.fromkeys(wave2_arms(ch))), ''
+        seeds = WAVE2_SEEDS
+    per_job = [arms[i:i + 2] for i in range(0, len(arms), 2)]
+    jobs = len(per_job) * len(seeds)
+    exp, missing = 0.0, set()
+    for pair in per_job:
+        hs = []
+        for a in pair:
+            h, fam, _ = run_hours(runs, a)
+            if h is None:
+                missing.add(fam)
+            hs.append(h or 0.0)
+        exp += max(hs) * len(seeds)
+    out(f'{wave}{note}: {len(arms)} arms x {len(seeds)} seeds = {len(arms) * len(seeds)} runs, {jobs} packed jobs '
+        f'(2 arms per GPU); reserved {jobs * _hours(TIME):.1f} GPU-h at TIME={TIME}; expected '
+        + (f'{exp:.1f} GPU-h (from the measured run times of the plain arms in log/)' if not missing else
+           f'n/a (no complete {", ".join(sorted(missing))} run on setting main in log/)'))
+    return len(arms) * len(seeds), jobs, (None if missing else exp), jobs * _hours(TIME)
 
 
 def submit_lines(runs, arms, seeds):
@@ -305,6 +367,9 @@ def main(argv=None):
     r = sub.add_parser('report')
     r.add_argument('paths', nargs='+')
     r.add_argument('--final', action='store_true')
+    h = sub.add_parser('hours')
+    h.add_argument('wave', choices=['wave1', 'wave2'])
+    h.add_argument('paths', nargs='+')
     a = ap.parse_args(argv)
     if a.cmd == 'configs':
         return configs(a.check)
@@ -312,6 +377,9 @@ def main(argv=None):
     runs = load_runs(a.paths, verbose=False)
     if a.cmd == 'report':
         report(runs, a.final)
+        return 0
+    if a.cmd == 'hours':
+        hours(runs, a.wave)
         return 0
     if a.wave == 'wave1':
         arms = wave1_arms()
