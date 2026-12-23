@@ -647,7 +647,8 @@ def test_secondary_endpoints_and_s4_families():
     runs[(key, 'hetlora', 14)] = _run([dict(round=0, test_acc=0.9)], complete=False)          # incomplete: left out
     runs[(lkey, 'hetlora', 10)] = mk([0.3] * 12)
     lines = []
-    rows = {(r['setting'], r['arm']): r for r in ST.secondary_endpoints(runs, 'fedprism', out=lines.append)}
+    rows = {(r['setting'], r['arm']): r for r in ST.secondary_endpoints(runs, 'fedprism', out=lines.append,
+                                                                                  blind=False)}
     h = rows[(key, 'hetlora')]
     assert h['n'] == 4 and h['registered'] == 5
     assert h['target'] == pytest.approx(0.57) and h['rounds_to_target'] == pytest.approx(2.5) and h['not_reached'] == 2

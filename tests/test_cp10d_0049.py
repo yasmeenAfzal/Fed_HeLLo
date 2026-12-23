@@ -175,3 +175,36 @@ def test_cut_prefers_s2_on_llm_first():
     MS.cut_report(build_fn, big, out=lines.append)
     alt = [x for x in lines if x.startswith('cut preferring S2 on NI / Dolly-15k first')]
     assert alt and 'S2 natural_instruction' in alt[0].split(':')[-1].split(',')[0]
+
+
+def test_stats_blinded_until_the_method_is_complete():
+    """report() and secondary_endpoints() show no metric of any arm (S4 and the descriptive endpoints included) until
+    every planned run of the method is complete; then they run as before."""
+    import stats as ST
+    fp = R.result_arm(WINNER)
+    planned = R.jobs(WINNER, check=False, blocks=ALL)
+    runs = {}
+    for j in planned:
+        ev = [{'round': t, 'test_acc': 0.5 + (0.01 if j['result_arm'] == fp else 0.0) + 0.001 * j['seed'] * (t % 2)}
+              for t in range(20)]
+        runs[(j['setting_key'], j['result_arm'], j['seed'])] = dict(
+            complete=True, ev=ev, n_rounds=20, expected_rounds=20, model='L40S', gpu='L40S',
+            man={'prism': {'prism_eval_isolate_rng': True}})
+    one = next(k for k in runs if k[1] == fp)
+    partial = {k: v for k, v in runs.items() if k != one}                 # one method run missing
+    for data, blinded in ((partial, True), ({k: v for k, v in runs.items() if k[1] != fp}, True), (runs, False)):
+        lines = []
+        res = ST.report(data, WINNER, out=lines.append)
+        rows = ST.secondary_endpoints(data, WINNER, out=lines.append)
+        text = '\n'.join(lines)
+        if blinded:
+            assert res == [] and rows == [] and 'BLINDED (significance)' in text
+            assert 'BLINDED (secondary endpoints)' in text
+            body = [x for x in lines if not x.lstrip('\n').startswith('################')]
+            assert body and all('BLINDED' in x or x.endswith(' complete') for x in body), body[:5]
+            assert ST.method_status(data, WINNER)[0] is False
+        else:
+            assert res and rows and 'BLINDED' not in text and any(f == 'SECONDARY S4' for f, _, _, _ in res)
+    ok, have, want = ST.method_status(partial, WINNER)
+    assert not ok and have == want - 1 and want == len({(j['setting_key'], j['seed']) for j in planned
+                                                        if j['result_arm'] == fp})

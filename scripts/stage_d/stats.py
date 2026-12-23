@@ -13,6 +13,11 @@ SECONDARY (same rule, each family Holm across its settings): S1 per baseline acr
 A family's verdicts are WITHHELD until every pre-registered pair of it is complete (Holm needs the whole family).
 Best-over-rounds differences are reported next to the endpoint (not part of a verdict). FedPRISM = the recorded B4
 winner (docs/B4_RECORD.json); the analysis refuses to run without it.
+BLINDING (CP-10d 0049, sweep D): until every planned run of the method (the recorded winner's arm, every block) is
+complete, report() and secondary_endpoints() (blind=True, always from the command line; tests of the computations
+pass blind=False) print only counts of complete runs: no family row, mean, p, verdict or
+per-arm endpoint of any arm, so no Stage D result is visible before the method's runs exist (this covers S4, whose
+families do not involve the method, and the descriptive endpoints). Nothing else changes once they are complete.
 Power (per dataset): from the MEASURED SD of paired differences of the runs given with --power-seeds (e.g. development
 seeds 0-4 of Stage C runs), the minimum margin detectable at 5 seeds, alpha 0.05 and Holm-first 0.05 / 5.
 """
@@ -70,6 +75,34 @@ def families(winner):
     return fams
 
 
+ALL_BLOCKS = ('P', 'S1', 'S2', 'S3', 'S4', 'S5')
+
+
+def method_status(runs, winner):
+    """(complete, have, want): the planned runs of the method's arm in every block, and how many exist complete."""
+    fp = R.result_arm(winner)
+    want = {(j['setting_key'], j['seed']) for j in R.jobs(winner, check=False, blocks=ALL_BLOCKS)
+            if j['result_arm'] == fp}
+    have = {k for k in want if (k[0], fp, k[1]) in runs and runs[(k[0], fp, k[1])].get('complete')}
+    return len(have) == len(want), len(have), len(want)
+
+
+def blinded_counts(runs, winner, what, out=print):
+    """Print only how many planned runs of each arm are complete (no metric)."""
+    ok, have, want = method_status(runs, winner)
+    out(f'  BLINDED ({what}): {have} of {want} planned runs of the method ({R.result_arm(winner)}) are complete; no '
+        'Stage D metric of any arm is shown until all are (docs/SWEEP_D.md, CP-10d 0049)')
+    n = defaultdict(lambda: [0, 0])
+    for j in R.jobs(winner, check=False, blocks=ALL_BLOCKS):
+        n[(j['block'], j['result_arm'])][1] += 1
+        r = runs.get((j['setting_key'], j['result_arm'], j['seed']))
+        if r is not None and r.get('complete'):
+            n[(j['block'], j['result_arm'])][0] += 1
+    for (b, a), (h, w) in sorted(n.items()):
+        out(f'    {b} {a}: {h}/{w} complete')
+    return ok
+
+
 def best_over_rounds(run):
     xs = [e.get('test_acc') for e in run['ev'] if e.get('test_acc') is not None]
     return max(xs) if xs else None
@@ -106,12 +139,15 @@ def family_rows(runs, fp, members):
     return out, complete, have, want
 
 
-def report(runs, winner, out=print, only=None):
+def report(runs, winner, out=print, only=None, blind=True):
     fp = R.result_arm(winner)
     out(f'################ Stage D significance (pre-registered, docs/STAGE_D.md): FedPRISM = {winner} ({fp}); '
         f'margin >= {S.MARGIN:.3f}, one-sided paired t p_holm < {S.ALPHA}, bootstrap 95% CI lower bound > 0; '
         'endpoint: primary test metric, mean of the last 10 rounds')
     res = []
+    if blind and not method_status(runs, winner)[0]:
+        blinded_counts(runs, winner, 'significance', out)
+        return res
     for fam, label, arm, members in families(winner):
         if only and not fam.startswith(only):
             continue
@@ -133,7 +169,7 @@ def report(runs, winner, out=print, only=None):
 TARGET_FRAC, TARGET_ARM = 0.95, 'fedhera_m2'
 
 
-def secondary_endpoints(runs, winner, out=print):
+def secondary_endpoints(runs, winner, out=print, blind=True):
     """CP-10d 0041 (docs/STAGE_D.md, amendment 2026-12-22): descriptive secondary endpoints for EVERY arm of every
     Stage D setting (blocks P, S1, S2, S3, S4, S5), no selection, no tests; complete runs of the registered seeds only.
       seed SD          sample SD (ddof 1) over seeds of the endpoint (mean of the last 10 evaluated rounds)
@@ -155,6 +191,9 @@ def secondary_endpoints(runs, winner, out=print):
                 if (key, arm, k) in runs and runs[(key, arm, k)].get('complete')]
     rows = []
     out('\n################ secondary endpoints (descriptive; every arm, every setting; docs/STAGE_D.md 2026-12-22)')
+    if blind and not method_status(runs, winner)[0]:
+        blinded_counts(runs, winner, 'secondary endpoints', out)
+        return rows
     out(f'{"setting":30s} {"arm":22s} n/reg  mean    seedSD  worst   rounds-to-target (median; not reached)  collapse')
     for key in sorted({k for k, _ in seeds}):
         ref = [S.last10([e.get('test_acc') for e in r['ev']]) for _, r in done(key, TARGET_ARM)]

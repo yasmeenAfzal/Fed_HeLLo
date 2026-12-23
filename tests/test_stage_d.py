@@ -269,7 +269,8 @@ def test_family_rows_on_real_runs(env, tmp_path):
     rows, complete, have, want = stats.family_rows(runs, 'fedprism_s2', [(key, 'fedra', [10, 11, 12])])
     assert not complete and (have, want) == (2, 3) and rows[0]['verdict'] == 'WITHHELD'
     lines = []
-    res = stats.report(runs, 'fedprism', out=lines.append, only='PRIMARY')
+    res = stats.report(runs, 'fedprism', out=lines.append, only='PRIMARY', blind=False)
+    assert stats.report(runs, 'fedprism', out=lines.append) == [] and 'BLINDED' in lines[-1] + ''.join(lines)
     assert all(not complete for _, _, _, complete in res) and any('WITHHELD' in x for x in lines)
 
 
