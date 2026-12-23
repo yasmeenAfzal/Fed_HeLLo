@@ -61,7 +61,9 @@ def amend(out, date):
     import re
     rec = json.load(open(out))
     text = open(R.FROZEN['stage_d_frozen_sha256']).read()
-    if not re.fullmatch(r'\d{4}-\d\d-\d\d', date or '') or f'## Amendment {date}' not in text:
+    # CP-10d 0044: a second amendment on the same day carries a letter suffix (2026-12-23b)
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d[b-z]?', date or '') or not re.search(
+            rf'^## Amendment {re.escape(date)}$', text, re.M):
         print(f'!! docs/STAGE_D.md has no heading "## Amendment {date}"')
         return 2
     if any(a.get('date') == date for a in rec.get('amendments', [])):
@@ -125,7 +127,9 @@ def main(argv=None):
     ap.add_argument('--freeze', action='store_true')
     ap.add_argument('--finalize', action='store_true')
     ap.add_argument('--full-pool', help='with --finalize: the JSON of prism_r_report.py --b4-full-pool --json')
-    ap.add_argument('--amend', metavar='YYYY-MM-DD', help='record the dated amendment of docs/STAGE_D.md (CP-10d 0040)')
+    ap.add_argument('--amend', metavar='YYYY-MM-DD',
+                    help='record the dated amendment of docs/STAGE_D.md (CP-10d 0040); a second amendment on the same '
+                         'day: YYYY-MM-DDb (CP-10d 0044)')
     a = ap.parse_args(argv)
     if a.amend:
         return amend(a.out, a.amend)

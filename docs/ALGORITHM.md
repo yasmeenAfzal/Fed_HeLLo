@@ -51,43 +51,43 @@ Stage D. Steps marked "inactive" exist in the code but do nothing in this config
   $d^k_{\mathrm{out}}\times d^k_{\mathrm{in}}$; LoRA scale $\alpha$; rounds $T$; clients per round $m$; local epochs
   $\tau$; learning rate $\eta$; batch size $b$; seed $\varsigma$
 \Statex \textit{Setup}
-\State $\Delta W_k\gets 0\in\mathbb R^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$ for every module $k$ \Comment{E:124--125}
-\State $h\gets h^0$ (global head, never changed afterwards) \Comment{E:137--138; inactive head aggregation, Abl. A9}
-\State tier of each client from the proportions (6/10, 3/10, 1/10 or 1/3 each), in client-id order \Comment{E:107--113}
-\State tier targets $(\bar r^{\,\mathrm{main}}_g,\bar r^{\,\mathrm{tot}}_g)\in\{(4,32),(8,48),(16,64)\}$, all-module rank equivalents \Comment{E:126--128; H:96--98; Abl. A2}
-\State budgets $\mathcal B_g$: download bytes $2u\,\bar r^{\,\mathrm{tot}}_g\gamma$, step time $1.7{\cdot}10^{-4}u\,\bar r^{\,\mathrm{main}}_g\gamma$ ms, $u=\sum_k(d_{\mathrm{out}}+d_{\mathrm{in}})$, $\gamma=1.1$ \Comment{E:129; H:118--124}
-\State one PRISM state $\mathcal S_k$ per module: $\hat\sigma^2=\hat\sigma^2_{\mathrm{tier}}=b=\textsc{None}$, Kalman uninitialised, $\mathcal H=[\,]$, $z^{\mathrm{prev}}=\textsc{None}$ \Comment{E:131--135; P:379--405}
-\State ATW statistics $\mathrm{atw}\gets\emptyset$; latest upload $\mathcal F\gets\emptyset$ \Comment{E:136}
+\State $\Delta W_k\gets 0\in\mathbb R^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$ for every module $k$ \Comment{E:155--156}
+\State $h\gets h^0$ (global head, never changed afterwards) \Comment{E:169--170; inactive head aggregation, Abl. A9}
+\State tier of each client from the proportions (6/10, 3/10, 1/10 or 1/3 each), in client-id order \Comment{E:138--144}
+\State tier targets $(\bar r^{\,\mathrm{main}}_g,\bar r^{\,\mathrm{tot}}_g)\in\{(4,32),(8,48),(16,64)\}$, all-module rank equivalents \Comment{E:157--159; H:96--98; Abl. A2}
+\State budgets $\mathcal B_g$: download bytes $2u\,\bar r^{\,\mathrm{tot}}_g\gamma$, step time $1.7{\cdot}10^{-4}u\,\bar r^{\,\mathrm{main}}_g\gamma$ ms, $u=\sum_k(d_{\mathrm{out}}+d_{\mathrm{in}})$, $\gamma=1.1$ \Comment{E:160; H:118--124}
+\State one PRISM state $\mathcal S_k$ per module: $\hat\sigma^2=\hat\sigma^2_{\mathrm{tier}}=b=\textsc{None}$, Kalman uninitialised, $\mathcal H=[\,]$, $z^{\mathrm{prev}}=\textsc{None}$ \Comment{E:162--166; P:379--405}
+\State ATW statistics $\mathrm{atw}\gets\emptyset$; latest upload $\mathcal F\gets\emptyset$ \Comment{E:167}
 \Statex \textit{Rounds}
-\For{$t=0,\dots,T-1$} \Comment{E:193}
-  \If{$t=0$} $\eta\gets0.99\,\eta$ \EndIf \Comment{E:200--202 (fix\_lr\_decay false: the test t+1\%1==0 is true only at t=0)}
-  \State $S_t\gets$ $m$ distinct clients drawn uniformly by $\mathrm{rng}(\varsigma,t,4)$ \Comment{E:206--207; P:36--38}
+\For{$t=0,\dots,T-1$} \Comment{E:225}
+  \If{$t=0$} $\eta\gets0.99\,\eta$ \EndIf \Comment{E:232--234 (fix\_lr\_decay false: the test t+1\%1==0 is true only at t=0)}
+  \State $S_t\gets$ $m$ distinct clients drawn uniformly by $\mathrm{rng}(\varsigma,t,4)$ \Comment{E:238--239; P:36--38}
   \If{$t>0$}
-    \State $U_k\,\mathrm{diag}(\sigma_k)\,V_k^\top\gets\mathrm{SVD}(\Delta W_k)$ for every $k$ (re-compression of last round's PRISM output) \Comment{E:208; H:140--145}
+    \State $U_k\,\mathrm{diag}(\sigma_k)\,V_k^\top\gets\mathrm{SVD}(\Delta W_k)$ for every $k$ (re-compression of last round's PRISM output) \Comment{E:240; H:140--145}
   \EndIf
-  \ForAll{$i\in S_t$, in the drawn order} \Comment{E:220}
-    \State $(\Delta_{i\cdot},\,r^{\mathrm{main}}_{i\cdot},\,F_i)\gets\textsc{ClientRound}(i,t)$ (Algorithm~\ref{alg:client}) \Comment{E:221--292}
-    \State $\mathcal F[i]\gets F_i$ (factors of the modules uploaded) \Comment{E:290}
+  \ForAll{$i\in S_t$, in the drawn order} \Comment{E:252}
+    \State $(\Delta_{i\cdot},\,r^{\mathrm{main}}_{i\cdot},\,F_i)\gets\textsc{ClientRound}(i,t)$ (Algorithm~\ref{alg:client}) \Comment{E:253--324}
+    \State $\mathcal F[i]\gets F_i$ (factors of the modules uploaded) \Comment{E:322}
   \EndFor
   \Statex \textit{Server aggregation}
-  \State $\omega_i\gets n_i/\sum_{j\in S_t}n_j$ for $i\in S_t$ (sample-size weights; the config's weighting flag is not read) \Comment{E:292; E:306--307}
-  \ForAll{modules $k$} \Comment{E:314; Abl. A1 replaces this loop}
-    \State $C_{t,k}\gets\{i\in S_t:\ r^{\mathrm{main}}_{ik}>0\}$ (clients that trained $k$) \Comment{E:315}
+  \State $\omega_i\gets n_i/\sum_{j\in S_t}n_j$ for $i\in S_t$ (sample-size weights; the config's weighting flag is not read) \Comment{E:324; E:338--339}
+  \ForAll{modules $k$} \Comment{E:344; Abl. A1 replaces this loop}
+    \State $C_{t,k}\gets\{i\in S_t:\ r^{\mathrm{main}}_{ik}>0\}$ (clients that trained $k$) \Comment{E:345}
     \If{$C_{t,k}=\emptyset$}
-      \State $\textsc{PrismStep}(\mathcal S_k,\emptyset)$ (time update only), $\Delta W_k$ unchanged \Comment{E:317--319}
+      \State $\textsc{PrismStep}(\mathcal S_k,\emptyset)$ (time update only), $\Delta W_k$ unchanged \Comment{E:347--349}
     \Else
-      \State $D\gets[\mathrm{vec}(\Delta_{ik})^\top]_{i\in C_{t,k}}$ (float64), $\omega_C\gets[\omega_i]_{i\in C_{t,k}}$ \Comment{E:320--321}
-      \State $u_k\gets\textsc{PrismStep}(\mathcal S_k,D,\omega_C,\pi\equiv1,\text{tier}\equiv0)$ (Algorithm~\ref{alg:prismstep}) \Comment{E:322--323}
-      \If{$u_k\neq\textsc{None}$} $\Delta W_k\gets\Delta W_k+\mathrm{reshape}(u_k)$ (float32) \EndIf \Comment{E:324--325}
+      \State $D\gets[\mathrm{vec}(\Delta_{ik})^\top]_{i\in C_{t,k}}$ (float64), $\omega_C\gets[\omega_i]_{i\in C_{t,k}}$ \Comment{E:350--351}
+      \State $u_k\gets\textsc{PrismStep}(\mathcal S_k,D,\omega_C,\pi\equiv1,\text{tier}\equiv0)$ (Algorithm~\ref{alg:prismstep}) \Comment{E:352--353}
+      \If{$u_k\neq\textsc{None}$} $\Delta W_k\gets\Delta W_k+\mathrm{reshape}(u_k)$ (float32) \EndIf \Comment{E:354--355}
     \EndIf
   \EndFor
   \Statex \textit{ATW statistics for the next round}
-  \State $\|\Delta W\|\gets\big(\sum_k\|\Delta W_k\|_F^2\big)^{1/2}$ \Comment{E:331}
-  \ForAll{clients $i$ that have ever uploaded} \Comment{E:332; Abl. A8}
-    \State $s_i\gets\cos\big(\{\tfrac{\alpha}{r}B_{ik}A_{ik}\}_k,\{\Delta W_k\}_k\big)$ from $\mathcal F[i]$ ($0$ if a norm $\le10^{-6}$); $\hat t_i\gets t$ \Comment{E:333; H:164--175}
+  \State $\|\Delta W\|\gets\big(\sum_k\|\Delta W_k\|_F^2\big)^{1/2}$ \Comment{E:361}
+  \ForAll{clients $i$ that have ever uploaded} \Comment{E:362; Abl. A8}
+    \State $s_i\gets\cos\big(\{\tfrac{\alpha}{r}B_{ik}A_{ik}\}_k,\{\Delta W_k\}_k\big)$ from $\mathcal F[i]$ ($0$ if a norm $\le10^{-6}$); $\hat t_i\gets t$ \Comment{E:363; H:164--175}
   \EndFor
   \Statex \textit{Evaluation}
-  \State evaluate the model $W^0_k+\Delta W_k$ for every $k$ (LoRA adapter off) with head $h^0$ \Comment{E:148--155; E:345}
+  \State evaluate the model $W^0_k+\Delta W_k$ for every $k$ (LoRA adapter off) with head $h^0$ \Comment{E:180--187; E:375}
 \EndFor
 \end{algorithmic}
 \end{algorithm}
@@ -97,41 +97,41 @@ Stage D. Steps marked "inactive" exist in the code but do nothing in this config
 \caption{\textsc{ClientRound}$(i,t)$: downlink push, local training and upload of client $i$}
 \label{alg:client}
 \begin{algorithmic}[1]
-\State $g\gets g(i)$; model $\gets$ copy of the base network $W^0$ with head $h$ \Comment{E:221--226}
-\If{$t=0$} \Comment{E:230; round 0: no global update yet}
-  \State $r_0\gets\min(8,\bar r^{\,\mathrm{tot}}_g)=8$; $r^{\mathrm{tot}}_{ik}=r^{\mathrm{main}}_{ik}=r_0$ for every $k$; $\lambda_i\gets1$ \Comment{E:231--234}
-  \State $\mathrm{gen}\gets$ torch generator seeded $\mathrm{rng}(\varsigma,0,6).\mathrm{integers}(2^{31})+i$ \Comment{E:235--236}
+\State $g\gets g(i)$; model $\gets$ copy of the base network $W^0$ with head $h$ \Comment{E:253--258}
+\If{$t=0$} \Comment{E:262; round 0: no global update yet}
+  \State $r_0\gets\min(8,\bar r^{\,\mathrm{tot}}_g)=8$; $r^{\mathrm{tot}}_{ik}=r^{\mathrm{main}}_{ik}=r_0$ for every $k$; $\lambda_i\gets1$ \Comment{E:263--266}
+  \State $\mathrm{gen}\gets$ torch generator seeded $\mathrm{rng}(\varsigma,0,6).\mathrm{integers}(2^{31})+i$ \Comment{E:267--268}
   \ForAll{$k$}
-    \State $A^0_{ik}\sim\mathcal U(-d_{\mathrm{in}}^{-1/2},d_{\mathrm{in}}^{-1/2})^{r_0\times d_{\mathrm{in}}}$, $B^0_{ik}\gets0^{d_{\mathrm{out}}\times r_0}$ \Comment{E:238; H:260--265}
-    \State install $(A^0_{ik},B^0_{ik})$ as a trainable LoRA, scale $\alpha/r_0$ \Comment{E:239; H:212--239}
+    \State $A^0_{ik}\sim\mathcal U(-d_{\mathrm{in}}^{-1/2},d_{\mathrm{in}}^{-1/2})^{r_0\times d_{\mathrm{in}}}$, $B^0_{ik}\gets0^{d_{\mathrm{out}}\times r_0}$ \Comment{E:270; H:260--265}
+    \State install $(A^0_{ik},B^0_{ik})$ as a trainable LoRA, scale $\alpha/r_0$ \Comment{E:271; H:212--239}
   \EndFor
 \Else
-  \State $(r^{\mathrm{tot}}_{i\cdot},r^{\mathrm{main}}_{i\cdot})\gets\textsc{WaterFill}(\{\sigma_k\},\mathcal B_g)$ (Algorithm~\ref{alg:waterfill}) \Comment{E:242; H:127--136}
-  \State $(s,\hat t)\gets\mathrm{atw}[i]$ or $(0,-1)$ if absent; $\lambda_i\gets\mathrm{clip}_{[0,1]}\big(1-e^{-(1+s\cdot0.9^{(t-1)-\hat t})\,t/2}\big)$ \Comment{E:243--244; H:156--161; Abl. A8}
-  \ForAll{$k$} \Comment{E:245}
+  \State $(r^{\mathrm{tot}}_{i\cdot},r^{\mathrm{main}}_{i\cdot})\gets\textsc{WaterFill}(\{\sigma_k\},\mathcal B_g)$ (Algorithm~\ref{alg:waterfill}) \Comment{E:274; H:127--136}
+  \State $(s,\hat t)\gets\mathrm{atw}[i]$ or $(0,-1)$ if absent; $\lambda_i\gets\mathrm{clip}_{[0,1]}\big(1-e^{-(1+s\cdot0.9^{(t-1)-\hat t})\,t/2}\big)$ \Comment{E:275--276; H:156--161; Abl. A8}
+  \ForAll{$k$} \Comment{E:277}
     \State $r\gets r^{\mathrm{tot}}_{ik}$, $p\gets r^{\mathrm{main}}_{ik}$
-    \If{$r=0$} install a rank-1 zero adapter, no tail; \textbf{continue} \Comment{E:247--250}
+    \If{$r=0$} install a rank-1 zero adapter, no tail; \textbf{continue} \Comment{E:279--282}
     \EndIf
-    \State $A^0_{ik}\gets\mathrm{diag}\big(\sqrt{\sigma_{k,1:r}\,r/\alpha}\big)V_{k,1:r}^\top$, $B^0_{ik}\gets U_{k,1:r}\,\mathrm{diag}\big(\sqrt{\sigma_{k,1:r}\,r/\alpha}\big)$, so $\tfrac{\alpha}{r}B^0A^0=U_{1:r}\Sigma_{1:r}V_{1:r}^\top$ \Comment{E:251; H:148--153}
-    \State keep $(A^0_{ik},B^0_{ik})$ unscaled as the reference for the upload \Comment{E:252}
-    \If{$\lambda_i<0.999$ and $p<r$} rows $p{+}1..r$ of $A^0$ and columns $p{+}1..r$ of $B^0$ installed $\times\sqrt{\lambda_i}$ \EndIf \Comment{E:253--256; Abl. A8}
-    \State install: components $1..p$ trainable (rank-1 zero if $p=0$), $p{+}1..r$ frozen tail (forward hook), scale $\alpha/r$, LoRA dropout \Comment{E:257; H:212--239}
+    \State $A^0_{ik}\gets\mathrm{diag}\big(\sqrt{\sigma_{k,1:r}\,r/\alpha}\big)V_{k,1:r}^\top$, $B^0_{ik}\gets U_{k,1:r}\,\mathrm{diag}\big(\sqrt{\sigma_{k,1:r}\,r/\alpha}\big)$, so $\tfrac{\alpha}{r}B^0A^0=U_{1:r}\Sigma_{1:r}V_{1:r}^\top$ \Comment{E:283; H:148--153}
+    \State keep $(A^0_{ik},B^0_{ik})$ unscaled as the reference for the upload \Comment{E:284}
+    \If{$\lambda_i<0.999$ and $p<r$} rows $p{+}1..r$ of $A^0$ and columns $p{+}1..r$ of $B^0$ installed $\times\sqrt{\lambda_i}$ \EndIf \Comment{E:285--288; Abl. A8}
+    \State install: components $1..p$ trainable (rank-1 zero if $p=0$), $p{+}1..r$ frozen tail (forward hook), scale $\alpha/r$, LoRA dropout \Comment{E:289; H:212--239}
   \EndFor
 \EndIf
 \Statex \textit{Local training}
-\State AdamW (lr $\eta$, betas $(0.9,0.999)$, weight decay $0.01$) over the trainable parameters (LoRA prefixes; ViT: also the head copy) \Comment{E:274--275; L:242--246}
+\State AdamW (lr $\eta$, betas $(0.9,0.999)$, weight decay $0.01$) over the trainable parameters (LoRA prefixes; ViT: also the head copy) \Comment{E:306--307; L:242--246}
 \For{$e=1..\tau$} \Comment{L:248}
   \ForAll{mini-batches $\beta$ of size $b$ of client $i$'s data (shuffled)} \Comment{L:250--258}
     \State zero gradients; $\mathcal L\gets$ task loss of the model on $\beta$; backward; optimizer step
   \EndFor
 \EndFor
 \Statex \textit{Upload}
-\State $F_i\gets\{(A_{ik},B_{ik},\alpha/r)\}_k$: trained prefix concatenated with the frozen tail \Comment{E:280; H:241--252}
-\ForAll{$k$ with $r^{\mathrm{tot}}_{ik}>0$} \Comment{E:283--285}
-  \State $\Delta_{ik}\gets\tfrac{\alpha}{r}\big(B_{ik}A_{ik}-B^0_{ik}A^0_{ik}\big)\in\mathbb R^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$ (merged dense change; $B^0=0$ at $t=0$) \Comment{E:286--288; H:268--270}
+\State $F_i\gets\{(A_{ik},B_{ik},\alpha/r)\}_k$: trained prefix concatenated with the frozen tail \Comment{E:312; H:241--252}
+\ForAll{$k$ with $r^{\mathrm{tot}}_{ik}>0$} \Comment{E:315--317}
+  \State $\Delta_{ik}\gets\tfrac{\alpha}{r}\big(B_{ik}A_{ik}-B^0_{ik}A^0_{ik}\big)\in\mathbb R^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$ (merged dense change; $B^0=0$ at $t=0$) \Comment{E:318--320; H:268--270}
 \EndFor
-\State head copy discarded (not uploaded) \Comment{E:295--299; inactive head aggregation, Abl. A9}
-\State \Return $\Delta_{i\cdot}$, $r^{\mathrm{main}}_{i\cdot}$, $F_i$ \Comment{E:290--292}
+\State head copy discarded (not uploaded) \Comment{E:327--331; inactive head aggregation, Abl. A9}
+\State \Return $\Delta_{i\cdot}$, $r^{\mathrm{main}}_{i\cdot}$, $F_i$ \Comment{E:322--324}
 \end{algorithmic}
 \end{algorithm}
 
@@ -213,26 +213,26 @@ Stage D. Steps marked "inactive" exist in the code but do nothing in this config
 
 **Sampling.** Each round draws $S_t$ = `make_generator(seed, t, 'schedule').choice(N, m, replace=False)`, where the
 generator is `np.random.default_rng([seed, t, 4])`.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:203-207` and `utils/prism.py:make_generator:36-38`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:235-239` and `utils/prism.py:make_generator:36-38`.
 - All Stage D configs set `prism_schedule: private`, so the global NumPy RNG is never used.
 - Sampling is uniform without replacement, independent of tier and of $n_i$.
 
 **Learning rate.** Every config has `fix_lr_decay: false`. The code `if t+1 % args.lr_step_size == 0` parses as
 `t + (1 % 1) == 0`, which is true only at $t=0$.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:197-202`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:229-234`.
 - So $\eta$ is multiplied by `decay_weight` = 0.99 once, before round 0, and then stays constant: for example
   0.01 becomes 0.0099.
 - This is the CP-0 4.1 quirk, and every arm shares it.
 
 **Round-0 adapter seed.** `torch.Generator().manual_seed(make_generator(seed, 0, 'fedhera_init').integers(2**31) + i)`,
 which uses purpose id 6.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:235-236`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:267-268`.
 
 ### 2.2 Downlink: SVD re-compression of the global update (FedHera)
 
 **SVD.** At the start of every round $t>0$, before any client trains, the server takes the full SVD of the dense
 update of every module, $\Delta W_k = U_k\,\mathrm{diag}(\sigma_k)\,V_k^\top$ (float32, `full_matrices=False`).
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:208` and `utils/fedhera_port.py:svd_all:140-145`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:240` and `utils/fedhera_port.py:svd_all:140-145`.
 
 **Where the re-compression sits relative to PRISM.** PRISM aggregates in the dense space and produces $\Delta W$
 (2.5). The SVD and the truncation to $r^{\mathrm{tot}}$ happen at the start of the NEXT round and only build each
@@ -249,7 +249,7 @@ truncated.
 **ATW tail scaling.** If $\lambda_i<0.999$ and $r^{\mathrm{main}}_{ik}<r$, rows $r^{\mathrm{main}}{+}1..r$ of $A^0$
 and the same columns of $B^0$ are multiplied by $\sqrt{\lambda_i}$ before installation. The tail of the product is
 therefore scaled by $\lambda_i$.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:253-256`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:285-288`.
 
 **Installation.**
 - The prefix $1..r^{\mathrm{main}}$ is the trainable peft LoRA.
@@ -257,20 +257,20 @@ therefore scaled by $\lambda_i$.
 - Both use the scale $\alpha/r^{\mathrm{tot}}$.
 - If $r^{\mathrm{main}}=0$, the trainable part is a rank-1 zero adapter, which never receives a gradient.
 - If $r^{\mathrm{tot}}=0$, the module gets a zero adapter and no tail.
-- Location: `utils/fedhera_port.py:PrefixTail.install:212-239` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:247-250`.
+- Location: `utils/fedhera_port.py:PrefixTail.install:212-239` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:279-282`.
 
 **Starting model of a client.**
 - It is $W^0_k + \tfrac{\alpha}{r}B^0A^0$ (with the ATW-scaled tail), not $W^0_k+\Delta W_k$. The network copied for
   each client is `net_glob`, which keeps the base weights and is never updated.
 - The head is the global head $h$, which is the initial head (2.8).
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:222-226`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:254-258`.
 
 **Round 0.**
 - Every module gets a plain trainable LoRA of rank $r_0=\min(8, \bar r^{\,\mathrm{tot}}_g)=8$, with peft's default
   init: $A\sim\mathcal U(-d_{\mathrm{in}}^{-1/2},d_{\mathrm{in}}^{-1/2})$ and $B=0$.
 - The scale is $\alpha/8$.
 - $r^{\mathrm{main}}_{ik}=r^{\mathrm{tot}}_{ik}=8$ for every client and every module.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:230-240` and `utils/fedhera_port.py:default_lora_init:260-265`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:262-272` and `utils/fedhera_port.py:default_lora_init:260-265`.
 
 ### 2.3 Rank allocation (water-filling, FedHera M2 tiers)
 
@@ -279,10 +279,10 @@ therefore scaled by $\lambda_i$.
 - Location: `utils/fedhera_port.py:module:96-98` and `utils/fedhera_port.py:tier_targets:102-115`.
 - Under `native`, the layer budgets `heterogeneous_group{0,1,2}_lora` (6/9/12, 3/6/12, 12/18/24) are NOT used.
 - The tier of a client comes only from `heterogeneous_group` (the proportions 6/10, 3/10, 1/10 or 1/3 each),
-  assigned in client-id order. Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:107-113`.
+  assigned in client-id order. Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:138-144`.
 
 **Budgets.** Let $u=\sum_k(d^k_{\mathrm{out}}+d^k_{\mathrm{in}})$, with safety $\gamma=1.1$ (the native default,
-`algorithms/engine/ffm_fedhera.py:_fh_cfg:60-61`).
+`algorithms/engine/ffm_fedhera.py:_fh_cfg:63-64`).
 - $B^{\mathrm{down}}_g = 2u\,\bar r^{\,\mathrm{tot}}_g\gamma$ bytes
 - $T_g = 1.7\cdot10^{-4}\,u\,\bar r^{\,\mathrm{main}}_g\gamma$ ms
 - $M = 64000\cdot2^{20}$ bytes
@@ -327,12 +327,12 @@ is deterministic given its tier, which is why PRISM receives $\pi\equiv1$.
 
 **Weight.** $\lambda_i = \mathrm{clip}_{[0,1]}\big(1-\exp(-(1+s_i\,0.9^{\,(t-1)-\hat t_i})\cdot t/T_{\mathrm{atw}})\big)$
 with $T_{\mathrm{atw}}=2$. A client that has never uploaded uses $(s_i,\hat t_i)=(0,-1)$.
-- Location: `utils/fedhera_port.py:atw_lambda:156-161` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:243-244`.
+- Location: `utils/fedhera_port.py:atw_lambda:156-161` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:275-276`.
 
 **Score.** After each aggregation, every client that has ever uploaded gets
 $s_i=\cos(\{\tfrac{\alpha}{r}B_{ik}A_{ik}\}_k,\{\Delta W_k\}_k)$ and $\hat t_i=t$. The score uses the client's
 latest full product, prefix plus tail, which may be many rounds old. If either norm is $\le10^{-6}$, $s_i=0$.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:330-333` and `utils/fedhera_port.py:atw_score:164-175`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:360-363` and `utils/fedhera_port.py:atw_score:164-175`.
 
 **Consequence.** Every past uploader is re-stamped every round, so at use $\hat t_i=t-1$ and the decay factor is
 always 1. This is FedHera's code as written (docs/FEDHERA_PORT.md item 10).
@@ -350,18 +350,18 @@ always 1. This is FedHera's code as written (docs/FEDHERA_PORT.md item 10).
 - Only parameters with `requires_grad` change: the LoRA prefix and, for ViT, the classifier (`modules_to_save`).
   The tail is a plain tensor, not a parameter.
 - Location: `algorithms/engine/ffm_prism.py:LocalUpdateExactFreeze.lora_tuning:226-269` and
-  `algorithms/engine/ffm_fedhera.py:ffm_fedhera:114-115`.
+  `algorithms/engine/ffm_fedhera.py:ffm_fedhera:145-146`.
 
 **Upload.** The upload is the change of the merged product of the full factors (prefix plus tail):
 
 $$\Delta_{ik}=\tfrac{\alpha}{r}\big(B_{ik}A_{ik}-B^0_{ik}A^0_{ik}\big)\in\mathbb R^{d_{\mathrm{out}}\times d_{\mathrm{in}}},\qquad r=r^{\mathrm{tot}}_{ik}$$
 
 - It is computed for every module with $r^{\mathrm{tot}}_{ik}>0$.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:280-289`, `utils/fedhera_port.py:PrefixTail.full_factors:241-252`
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:312-321`, `utils/fedhera_port.py:PrefixTail.full_factors:241-252`
   and `utils/fedhera_port.py:product:268-270`.
 
 **The subtracted term is the unscaled push.** $B^0A^0$ is the push before ATW scaling
-(`algorithms/engine/ffm_fedhera.py:ffm_fedhera:252`). With the frozen tail scaled by $\lambda_i$, the upload is
+(`algorithms/engine/ffm_fedhera.py:ffm_fedhera:284`). With the frozen tail scaled by $\lambda_i$, the upload is
 
 $$\Delta_{ik}=\tfrac{\alpha}{r}\big(B^{\mathrm{pre}}_{ik}A^{\mathrm{pre}}_{ik}-B^{0,\mathrm{pre}}_{ik}A^{0,\mathrm{pre}}_{ik}\big)\;-\;(1-\lambda_i)\,U_{:,r^{\mathrm{main}}+1:r}\,\mathrm{diag}(\sigma)\,V^\top_{:,r^{\mathrm{main}}+1:r}$$
 
@@ -375,14 +375,14 @@ not on per-rank components.
 
 **Weights.** $\omega_i=n_i/\sum_{j\in S_t}n_j$, with $n_i$ the client's training-sample count. The weights are based on
 sample counts, not uniform.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:292` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:306-307`.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:324` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:338-339`.
 - The configs say `weighting: uniform`, but `ffm_fedhera` never reads that key (docs/FEDHERA_PORT.md item 8).
   `test_reference_wrapper_mismatches` shows that reading it literally would give a different update.
 - Inside PRISM the weights are renormalised over the contributors: $w_c=\omega_c/\sum_{c'\in C_{t,k}}\omega_{c'}=n_c/\sum_{c'\in C_{t,k}}n_{c'}$
   (`utils/prism.py:blend_weights:235-242`).
 
 **Contributor set.** $C_{t,k}=\{i\in S_t: r^{\mathrm{main}}_{ik}>0\}$
-(`algorithms/engine/ffm_fedhera.py:ffm_fedhera:315`).
+(`algorithms/engine/ffm_fedhera.py:ffm_fedhera:345`).
 - A client that holds module $k$ only as a frozen tail ($r^{\mathrm{main}}=0$, $r^{\mathrm{tot}}>0$) uploads a
   $\Delta_{ik}$, but it is excluded.
 - In round 0, $C_{0,k}=S_t$ for every module.
@@ -390,7 +390,7 @@ sample counts, not uniform.
   $\sum_k r^{\mathrm{main}}$ columns.
 
 **Arguments passed to PRISM.** Each row is $\delta_c=\mathrm{vec}(\Delta_{ck})$ in float64, with $\pi_c=1$ and tier
-label 0 for every contributor (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:320-323`).
+label 0 for every contributor (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:350-353`).
 
 ### 2.7 PRISM server step (per module)
 
@@ -461,7 +461,7 @@ The step itself is in `utils/prism.py:PrismLayerState.step:420-549`.
     - $x$ is stored as float32.
     - The filter runs every round with $|C|\ge1$ after init, whatever the gate does.
 11. **Output** (`utils/prism.py:PrismLayerState.step:541-549`): $\hat x$ if the gate is open, else $\tilde z$. The
-    engine adds it to $\Delta W_k$ in float32 (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:324-325`).
+    engine adds it to $\Delta W_k$ in float32 (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:354-355`).
 
 **$|C|=1$.**
 - No statistics are updated ($\hat\sigma^2$ and $b$ keep their values), $\lambda=0$ and $z=\delta_1$.
@@ -474,10 +474,10 @@ The step itself is in `utils/prism.py:PrismLayerState.step:420-549`.
 ### 2.8 Head
 
 - The classifier head is never aggregated: `aggregate_head` defaults to false, and no Stage D config sets it.
-  - The lines `algorithms/engine/ffm_fedhera.py:ffm_fedhera:295-298` and
-    `algorithms/engine/ffm_fedhera.py:ffm_fedhera:326-329` never run.
-  - The global head stays at its initialisation $h^0$ (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:137-138`), and
-    evaluation uses $h^0$ (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:148-155`).
+  - The lines `algorithms/engine/ffm_fedhera.py:ffm_fedhera:327-330` and
+    `algorithms/engine/ffm_fedhera.py:ffm_fedhera:356-359` never run.
+  - The global head stays at its initialisation $h^0$ (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:169-170`), and
+    evaluation uses $h^0$ (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:180-187`).
 - **ViT** (CIFAR-100, DomainNet): the classifier is in `modules_to_save`. Clients train their copy locally, starting
   from $h^0$ each round, and then discard it.
 - **BERT** (LEDGAR): peft without `modules_to_save` freezes the classifier, so it stays at its random init.
@@ -488,9 +488,11 @@ The step itself is in `utils/prism.py:PrismLayerState.step:420-549`.
 
 - The global model is $W^0_k+\Delta W_k$ for every LoRA module, with the LoRA adapter's B set to zero in the evaluation
   copy, plus the head $h^0$.
-- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:141-155` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:345`.
-- There is no server learning rate and no momentum: $\Delta W_k\gets\Delta W_k+u_k$ exactly. `server_lr`,
-  `server_momentum` and `server_step` are not read by this engine.
+- Location: `algorithms/engine/ffm_fedhera.py:ffm_fedhera:173-187` and `algorithms/engine/ffm_fedhera.py:ffm_fedhera:375`.
+- There is no server learning rate and no momentum: $\Delta W_k\gets\Delta W_k+u_k$ exactly. `server_step` is not
+  read by this engine. `server_momentum` / `server_lr` (CP-10d 0044) are read only for FedHera's own aggregation
+  (ablation A1m, section 8); with `fedhera_agg: prism` a nonzero momentum is refused
+  (`algorithms/engine/ffm_fedhera.py:_fh_cfg:66-73`), and the method's configs leave both at 0 / 1.
 
 ---
 
@@ -524,7 +526,7 @@ The values below were read with mmengine from every `sc_fedhera_prismagg_m2.yaml
 | key | value | where |
 |---|---|---|
 | `fedhera_tiers` | native: (r_main, r_tot) = (4, 32), (8, 48), (16, 64) | config; `utils/fedhera_port.py:module:96-98` |
-| `fedhera_safety` | 1.1 (default for native) | `algorithms/engine/ffm_fedhera.py:_fh_cfg:60-61` |
+| `fedhera_safety` | 1.1 (default for native) | `algorithms/engine/ffm_fedhera.py:_fh_cfg:63-64` |
 | `fedhera_r0` | 8 | default |
 | `fedhera_atw`, `fedhera_atw_temperature` | true, 2.0; ATW_BETA 0.9 | defaults; `utils/fedhera_port.py:module:22` |
 | budget constants | 2 bytes/elt, 1.7e-4 ms/param, 64000 MB | `utils/fedhera_port.py:module:19-21` |
@@ -540,7 +542,7 @@ The values below were read with mmengine from every `sc_fedhera_prismagg_m2.yaml
 | `prism_kalman_coast` | false | default |
 | `prism_ess_guard` | false | default |
 | `aggregate_head` | false | default |
-| `weighting` | uniform in the file, **not read** (n-weights used) | config; `algorithms/engine/ffm_fedhera.py:ffm_fedhera:306-307` |
+| `weighting` | uniform in the file, **not read** (n-weights used) | config; `algorithms/engine/ffm_fedhera.py:ffm_fedhera:338-339` |
 | `prism_schedule` | private | config |
 | `tau`, optimizer | 1, AdamW (wd 0.01) | config; `algorithms/engine/ffm_prism.py:LocalUpdateExactFreeze.lora_tuning:242-245` |
 | `decay_weight`, `lr_step_size`, `fix_lr_decay` | 0.99, 1, false (one decay at t=0) | config |
@@ -554,7 +556,7 @@ The general code has these branches, but they do nothing here.
 
 | step | why it is inactive | code |
 |---|---|---|
-| π-sampling / inclusion probabilities | no sampling of layers: water-filling is deterministic, so π ≡ 1 is passed | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:322-323` |
+| π-sampling / inclusion probabilities | no sampling of layers: water-filling is deterministic, so π ≡ 1 is passed | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:352-353` |
 | Hájek / HT weights | with π ≡ 1, $w_H=w_3$ | `utils/prism.py:blend_weights:235-242` |
 | λ* blend (adaptive mode) | $w_H=w_3$ and $b=0$, so the guard gives λ* = 0 and the weights stay $w_3$ | `utils/prism.py:lambda_star:280-286` |
 | bias EMA $b$ | observation $\max(0-0,0)=0$ every round | `utils/prism.py:bias_observation:265-269` |
@@ -562,12 +564,12 @@ The general code has these branches, but they do nothing here.
 | Kalman coasting at $|C|=0$ | `prism_kalman_coast` false | `utils/prism.py:PrismLayerState.step:437-439` |
 | ESS guard (S2c) | `prism_ess_guard` false (it is only allowed with s2b) | `utils/prism.py:PrismLayerState.step:478-480` |
 | S2b / S2j closed-gate variants | `prism_stage2` is s2, so the closed output is $\kappa z$ | `utils/prism.py:PrismLayerState.step:493-499` |
-| head aggregation | `aggregate_head` false | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:326-329` |
-| FedHera's own sum $\sum_i\omega_i\Delta_i$ | replaced by PRISM (`fedhera_agg: prism`) | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:309-312` |
+| head aggregation | `aggregate_head` false | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:356-359` |
+| FedHera's own sum $\sum_i\omega_i\Delta_i$ | replaced by PRISM (`fedhera_agg: prism`) | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:341-342` |
 | `weighting` flag | not read by the engine | — |
 | shape-change reset | module shapes are fixed | `utils/prism.py:PrismLayerState.step:446-447` |
 | tier layer budgets (6/9/12 …) | native tiers ignore them | `utils/fedhera_port.py:tier_targets:102-115` |
-| ATW decay $0.9^{t-1-\hat t}$ | always 1, because every past uploader is re-stamped each round | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:330-333` |
+| ATW decay $0.9^{t-1-\hat t}$ | always 1, because every past uploader is re-stamped each round | `algorithms/engine/ffm_fedhera.py:ffm_fedhera:360-363` |
 | memory budget $M$ in water-filling | never binds | `utils/fedhera_port.py:module:21` |
 
 ---
@@ -632,7 +634,7 @@ grouping and head.
 
 **Test:** `tests/test_algorithm_doc.py`.
 - It runs the engine's server branch, the exact source text of
-  `algorithms/engine/ffm_fedhera.py:ffm_fedhera:314-325`, which the test asserts is present verbatim.
+  `algorithms/engine/ffm_fedhera.py:ffm_fedhera:344-355`, which the test asserts is present verbatim.
 - The engine uses real `PrismLayerState` objects with the Stage D values; the reference gets the same inputs.
 - The scenario is 40 chained rounds, 3 modules and 10 clients per round with unequal $n_i$ and three tiers.
 - The 120 module-rounds included $|C|=0$ 16 times and $|C|=1$ 24 times. The gate was open 89 times. The closed-gate S1
@@ -694,30 +696,36 @@ Each "Abl. A*n*" marker in Algorithms 1–4 is listed here. For each one the tab
 from `fedhera_prismagg_m2`, and what the marked step becomes. It also says where that arm runs:
 - **Stage D**: pre-registered in `scripts/stage_d/registry.py`, fresh seeds.
 - **CP-10 dev**: development runs only (seeds 0–4, validation), never a Stage D claim.
+- **Stage D S5**: the opt-in ablation block of amendment 2026-12-23b (CIFAR-100 and DomainNet-121 main, seeds
+  10–12), checked on the real engine path by tests/test_cp10d_0044.py.
 - **code only**: the flag exists and works in this engine, but no config runs it with the FedHera client side.
 
 `tests/test_algorithm_doc.py::test_ablation_points` checks each "becomes" formula below on the engine's code path.
 
 | marker | step in the algorithm | arm (config) | config change | the step becomes | where it runs |
 |---|---|---|---|---|---|
-| **A1** | Alg. 1, server aggregation loop (E:314–325): PRISM is removed | `fedhera_m2` (`sc_fedhera_m2.yaml`, `cp10_fedhera_m2.yaml`) | `fedhera_agg: fedhera` | $\Delta W_k\gets\Delta W_k+\sum_{i\in S_t}\omega_i\Delta_{ik}$, summed over every upload with $r^{\mathrm{tot}}_{ik}>0$, tail-only uploads included. $\omega_i=n_i/\sum_{S_t}n$ is NOT renormalised over the clients that trained $k$, and there is no state, gate or filter (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:309-312`). Client side identical. | **Stage D**, primary family (P, all 5 datasets, seeds 10–14): the direct "without PRISM" comparison |
+| **A1** | Alg. 1, server aggregation loop (E:344–355): PRISM is removed | `fedhera_m2` (`sc_fedhera_m2.yaml`, `cp10_fedhera_m2.yaml`) | `fedhera_agg: fedhera` | $\Delta W_k\gets\Delta W_k+\sum_{i\in S_t}\omega_i\Delta_{ik}$, summed over every upload with $r^{\mathrm{tot}}_{ik}>0$, tail-only uploads included. $\omega_i=n_i/\sum_{S_t}n$ is NOT renormalised over the clients that trained $k$, and there is no state, gate or filter (`algorithms/engine/ffm_fedhera.py:ffm_fedhera:341-342`, `algorithms/engine/ffm_fedhera.py:fedhera_server_update:82-85`). Client side identical. | **Stage D**, primary family (P, all 5 datasets, seeds 10–14): the direct "without PRISM" comparison |
+| **A1m** | Alg. 1, server aggregation loop: PRISM replaced by FedHera's sum with server momentum ("is PRISM just momentum?") | `fedhera_m2_fedavgm` (m 0.5, lr 1.0), `fedhera_m2_fedavgm_m09` (m 0.9, lr 0.1) | `fedhera_agg: fedhera`, `server_momentum`, `server_lr` | $s_t=\sum_{i\in S_t}\omega_i\Delta_{ik}$ (as A1); $b_{t,k}=m\,b_{t-1,k}+s_{t,k}$ ($b_{0,k}=s_{0,k}$; modules without uploads: $s=0$, $b$ decays and is still applied); $\Delta W_k\gets\Delta W_k+\eta_s b_{t,k}$ (`algorithms/engine/ffm_fedhera.py:fedhera_server_update:86-93`). Client side identical | **Stage D S5** (opt-in, amendment 2026-12-23b): CIFAR-100 / DomainNet-121 main, seeds 10–12 |
 | A1′ | Alg. 4 used on another client side ("PRISM as a plug-in") | `hetlora_prism`, `flexlora_prism` (`make_configs.s4_arm`) | `rankhet_agg: prism` + the same S2 flags on HetLoRA / FlexLoRA | the same `PrismLayerState.step` on HetLoRA's zero-padded factor deltas or FlexLoRA's product deltas, with the baseline's own weights and π ≡ 1 (`algorithms/engine/ffm_rankhet.py:ffm_rankhet:291-301`). The plain arms are `hetlora` (P) and `flexlora` (S2) | **Stage D** S4 (opt-in; CIFAR-100, LEDGAR, DomainNet-121 main; seeds 10–12) |
-| **A2** | Alg. 1 setup, tier targets (E:126–128) | `fedhera_prismagg_m1` (`cp10_fedhera_prismagg_m1.yaml`); with A1: `fedhera_m1` | `fedhera_tiers: matched` (safety 1.0) | $\bar r^{\,\mathrm{tot}}_g=L_g\,r/L$ (our per-tier upload spread over all modules, $L_g$ the tier's layer budget) and $\bar r^{\,\mathrm{main}}_g=\bar r^{\,\mathrm{tot}}_g\times$ (1/8, 1/6, 1/4), with $\gamma=1.0$ (`utils/fedhera_port.py:tier_targets:111-115`). Round 0: $r_0=\min(8,\bar r^{\,\mathrm{tot}}_g)$ | `fedhera_m1`: **Stage D** P; `fedhera_prismagg_m1`: CP-10 dev (B1) |
+| **A2** | Alg. 1 setup, tier targets (E:157–159) | `fedhera_prismagg_m1` (`cp10_fedhera_prismagg_m1.yaml`); with A1: `fedhera_m1` | `fedhera_tiers: matched` (safety 1.0) | $\bar r^{\,\mathrm{tot}}_g=L_g\,r/L$ (our per-tier upload spread over all modules, $L_g$ the tier's layer budget) and $\bar r^{\,\mathrm{main}}_g=\bar r^{\,\mathrm{tot}}_g\times$ (1/8, 1/6, 1/4), with $\gamma=1.0$ (`utils/fedhera_port.py:tier_targets:111-115`). Round 0: $r_0=\min(8,\bar r^{\,\mathrm{tot}}_g)$ | `fedhera_m1`: **Stage D** P; `fedhera_prismagg_m1`: CP-10 dev (B1) |
 | **A3** | Alg. 4, closed-gate output (P:493) | `fedhera_prismagg_s2b_m1` | `prism_stage2: s2b` (on M1 tiers) | $\tilde z\gets z$: no S1 shrinkage when the gate is closed | CP-10 dev (on M1, i.e. A2 + A3) |
 | A3′ | same | `fedhera_prismagg_s2j_m1` | `prism_stage2: s2j` (on M1) | $\tilde z\gets e_3+\kappa_J(z-e_3)$ with $e_3=w_3^\top D$ (`utils/prism.py:s2j_factor:350-365`). With π ≡ 1, $z=e_3$, so this is **identical to s2b** ($\tilde z=z$) in this method | CP-10 dev (on M1) |
-| **A4** | Alg. 4, the S2 gate (P:504–512, 541–549) | (FedPRISM analogue: `fedprism_kalman_v1`) | `prism_stage2` unset (None), Kalman on | no cosine history and no gate: the output is $z$ in the init round and $\hat x$ (the Kalman output) in every later round with $|C|\ge1$ | code only for FedHera + PRISM; CP-10 dev with the FedPRISM client side |
-| **A5** | Alg. 4, the Kalman filter (P:517–549) | (FedPRISM analogues: `fedprism_s1`, `fedprism_nokalman`) | `prism_kalman: false` + `prism_stage2: s1` | output $\tilde z=\kappa z$ every round ($z$ when $|C|=1$): S1 only, no temporal state | code only for FedHera + PRISM; CP-10 dev (FedPRISM client) |
-| A5′ | same | as above | `prism_kalman: false`, `prism_stage2` unset | output $z$ (plain contributor-renormalised weighted mean). It differs from A1 only in the renormalisation over $C_{t,k}$ and the exclusion of tail-only uploads | code only for FedHera + PRISM; CP-10 dev (FedPRISM client) |
+| **A4** | Alg. 4, the S2 gate (P:504–512, 541–549) | `fedhera_prismagg_nogate` (FedPRISM analogue: `fedprism_kalman_v1`) | `prism_stage2` unset (None), Kalman on | no cosine history and no gate: the output is $z$ in the init round and $\hat x$ (the Kalman output) in every later round with $|C|\ge1$ | **Stage D S5** (opt-in, amendment 2026-12-23b): `fedhera_prismagg_nogate`, CIFAR-100 / DomainNet-121 main, seeds 10–12; CP-10 dev with the FedPRISM client side |
+| **A5** | Alg. 4, the Kalman filter (P:517–549) | `fedhera_prismagg_s1only` (FedPRISM analogue: `fedprism_s1`) | `prism_kalman: false` + `prism_stage2: s1` | output $\tilde z=\kappa z$ every round ($z$ when $|C|=1$): S1 only, no temporal state | **Stage D S5** (opt-in): `fedhera_prismagg_s1only`; CP-10 dev (FedPRISM client) |
+| A5′ | same | `fedhera_prismagg_meanonly` (FedPRISM analogue: `fedprism_nokalman`) | `prism_kalman: false`, `prism_stage2` unset | output $z$ (plain contributor-renormalised weighted mean). It differs from A1 only in the renormalisation over $C_{t,k}$ and the exclusion of tail-only uploads | **Stage D S5** (opt-in): `fedhera_prismagg_meanonly`; CP-10 dev (FedPRISM client) |
 | A6 | Alg. 4, ESS guard | (`fedprism_s2c`) | `prism_ess_guard: true` (requires s2b) | λ ← 0 when the Kish ESS of $w_H$ is below 2. λ is already 0 with π ≡ 1, so **no effect here** beyond s2b (A3) | not run with FedHera |
 | A7 | Alg. 4, λ*-blend, Hájek weights, bias EMA (P:448, 451–481) | — | `prism_agg: eq3` (λ = 0) or `hajek` (λ = 1) | with π ≡ 1, $w_H=w_3$, so eq3, hajek and adaptive all give $w=w_3$: **no effect** (`ht` gives $w=\omega$ unnormalised over $C$) | not run with FedHera |
-| **A8** | Alg. 2, ATW (E:243–244, 253–256) and Alg. 1, ATW scores (E:330–333) | — | `fedhera_atw: false` | $\lambda_i=1$: the tail is installed unscaled, so the upload loses its $-(1-\lambda_i)\times$tail term; no scores are computed | code only (no config) |
-| **A9** | Alg. 1 setup / Alg. 2 upload, head (E:295–299, 326–329) | (FedPRISM `*_headagg` settings) | `aggregate_head: true` | each client uploads its head change; after the LoRA aggregation, $h\gets h+\sum_i\frac{n_i}{\sum n}(h_i-h)$ over all uploaders (FedAvg). ViT only (the BERT head is frozen and the LLMs have none) | code only for FedHera + PRISM; CP-10 dev (FedPRISM client, budget_3_6_12 / k5) |
+| **A8** | Alg. 2, ATW (E:275–276, 253–256) and Alg. 1, ATW scores (E:360–363) | — | `fedhera_atw: false` | $\lambda_i=1$: the tail is installed unscaled, so the upload loses its $-(1-\lambda_i)\times$tail term; no scores are computed | code only (no config) |
+| **A9** | Alg. 1 setup / Alg. 2 upload, head (E:327–331, 326–329) | (FedPRISM `*_headagg` settings) | `aggregate_head: true` | each client uploads its head change; after the LoRA aggregation, $h\gets h+\sum_i\frac{n_i}{\sum n}(h_i-h)$ over all uploaders (FedAvg). ViT only (the BERT head is frozen and the LLMs have none) | code only for FedHera + PRISM; CP-10 dev (FedPRISM client, budget_3_6_12 / k5) |
 
 **What the ablations isolate, read from the algorithm:**
 - A1 against the method is the only Stage D comparison that removes PRISM on an identical client side. It is the
   primary claim against `fedhera_m2`.
 - A1′ tests whether Algorithm 4 transfers to other client sides.
 - A3 and A3′ (dev) isolate the closed-gate shrinkage.
-- A4 and A5 (code only here) would isolate the gate and the filter.
+- A5′, A5 and A4 are Stage D block S5 (opt-in, amendment 2026-12-23b), with the method as the reference on the
+  same seeds. Mean only → + shrinkage → + Kalman without the gate → the method isolates each part of Algorithm 4.
+- A1m (S5) asks whether PRISM is just server momentum: FedHera's own sum with FedAvgM on the dense update, compared
+  with the method on the same seeds.
 - A6 and A7 cannot change anything in this method, because π ≡ 1; section 3.3 explains why.
 - No ablation of the water-filling or the SVD push exists apart from A2's tier change.

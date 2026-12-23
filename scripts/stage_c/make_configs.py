@@ -232,11 +232,47 @@ def s4_arm(ds, arm):
             "rankhet_agg: prism\nprism_agg: adaptive\nprism_kalman: true\nprism_stage2: s2\n")
 
 
+# CP-10d 0044: Stage D block S5 (docs/STAGE_D.md, amendment 2026-12-23b), the pre-registered ablations of the method
+# on the FedHera client side (native tiers): {arm: (docs/ALGORITHM.md section 8 marker, what, base arm, flags that change)}
+S5_DATASETS = ('cifar100', 'domainnet121')
+S5_REFERENCE = 'fedhera_prismagg_m2'
+S5_ARMS = {
+    'fedhera_prismagg_meanonly': ("A5'", 'contributor-renormalised weighted mean only (no shrinkage, no Kalman, no gate)',
+                                  S5_REFERENCE, {'prism_kalman': False, 'prism_stage2': None}),
+    'fedhera_prismagg_s1only': ('A5', 'S1 shrinkage every round, no temporal filter (no Kalman, no gate)',
+                                S5_REFERENCE, {'prism_kalman': False, 'prism_stage2': 's1'}),
+    'fedhera_prismagg_nogate': ('A4', 'Kalman filter output every round, no S2 gate',
+                                S5_REFERENCE, {'prism_kalman': True, 'prism_stage2': None}),
+    # "is PRISM just momentum?": FedHera M2 (its own sum) with FedAvgM on the dense update
+    'fedhera_m2_fedavgm': ('A1m', 'FedHera M2 aggregation with server momentum 0.5, server lr 1.0 on the dense update',
+                           'fedhera_m2', {'server_momentum': 0.5, 'server_lr': 1.0}),
+    'fedhera_m2_fedavgm_m09': ('A1m', 'FedHera M2 aggregation with server momentum 0.9, server lr 0.1 on the dense update',
+                               'fedhera_m2', {'server_momentum': 0.9, 'server_lr': 0.1}),
+}
+
+
+def _yaml_value(v):
+    return 'null' if v is None else ('true' if v is True else ('false' if v is False else str(v)))
+
+
+def s5_arm(ds, arm):
+    """Block S5: the base arm's config (the method, or FedHera M2 for the momentum controls) with only the listed flags
+    changed; client side, tiers and every other key identical."""
+    marker, what, base, flags = S5_ARMS[arm]
+    return ("_base_ : ['./sc_%s.yaml']\n" % base +
+            f"# Stage D block S5 (ablation {marker} of docs/ALGORITHM.md section 8): {what}.\n"
+            f"# Identical to sc_{base}.yaml (FedHera M2 client side) except these flags.\n"
+            + ''.join(f'{k}: {_yaml_value(v)}\n' for k, v in flags.items()))
+
+
 def tree():
     files = {}
     for ds in S4_DATASETS:
         for arm in S4_ARMS:
             files[os.path.join(ds, DATASETS[ds]['main'] + '_roc631', f'sc_{arm}.yaml')] = s4_arm(ds, arm)
+    for ds in S5_DATASETS:
+        for arm in S5_ARMS:
+            files[os.path.join(ds, DATASETS[ds]['main'] + '_roc631', f'sc_{arm}.yaml')] = s5_arm(ds, arm)
     for ds, d in DATASETS.items():
         files[os.path.join(ds, 'base.yaml')] = base_yaml(ds)
         for split in d['splits']:

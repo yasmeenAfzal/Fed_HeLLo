@@ -1,0 +1,5 @@
+_base_ : ['./sc_fedhera_m2.yaml']
+# Stage D block S5 (ablation A1m of docs/ALGORITHM.md section 8): FedHera M2 aggregation with server momentum 0.9, server lr 0.1 on the dense update.
+# Identical to sc_fedhera_m2.yaml (FedHera M2 client side) except these flags.
+server_momentum: 0.9
+server_lr: 0.1

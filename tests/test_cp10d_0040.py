@@ -659,7 +659,7 @@ def test_secondary_endpoints_and_s4_families():
     assert any('n/a' in x for x in lines)
     import registry as R2
     every = {(j['setting_key'], j['result_arm']) for j in R2.jobs('fedprism', check=False,
-                                                                  blocks=('P', 'S1', 'S2', 'S3', 'S4'))}
+                                                                  blocks=('P', 'S1', 'S2', 'S3', 'S4', 'S5'))}
     assert set(rows) == every                                                 # every arm of every setting, no selection
     fams = [f for f in ST.families('fedprism') if f[0] == 'SECONDARY S4']
     assert [(f[2], [m[1] for m in f[3]]) for f in fams] == [('hetlora_prism', ['hetlora'] * 3),

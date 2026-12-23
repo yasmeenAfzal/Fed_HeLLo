@@ -239,3 +239,55 @@ no Stage D or Stage C result was seen (only the smoke's times and peak memory). 
      (train, eval, generate, teacher_forced) and the allocated memory after each client are logged (rounds.jsonl
      `mem`, STAGE_C_PEAK_MEM `phases`). No computation changes.
    Training batch sizes and every training hyperparameter are unchanged.
+
+## Amendment 2026-12-23b
+
+CP-10d 0044 (Yasmeen, 2026-12-23), written before any Stage D run (none has been submitted) and with no Stage D
+result seen. Reason: a pre-registered ablation of the method on its own client side. This is the second amendment of
+2026-12-23; it carries the suffix "b". Recorded by `python scripts/stage_d/record_b4.py --amend 2026-12-23b`.
+
+1. **New block S5, opt-in**: ablations of the method on the FedHera client side (native tiers, M2), and two server
+   momentum controls ("is PRISM just momentum?"). It is submitted only with `make_submit.py --include-s5`, and its
+   jobs, runs and GPU-hours are printed on their own either way.
+   - Settings: the main settings of CIFAR-100 (pat10_roc631) and DomainNet-121 (pat15d1_roc631).
+   - Seeds: **10-12**.
+   - Arms: the three PRISM ablations are `sc_fedhera_prismagg_m2.yaml` with only the PRISM flags below changed;
+     client side, tiers, weights (n_i, renormalised over the contributors), contributor sets (r_main > 0) and every
+     other key are identical. The two momentum controls are `sc_fedhera_m2.yaml` (FedHera's own aggregation) with
+     only `server_momentum` / `server_lr` added. The marker refers to docs/ALGORITHM.md section 8.
+
+   | arm | flags changed | marker | the server step becomes |
+   |---|---|---|---|
+   | `fedhera_prismagg_meanonly` | `prism_kalman: false`, `prism_stage2: null` | A5′ | the contributor-renormalised weighted mean $z$ |
+   | `fedhera_prismagg_s1only` | `prism_kalman: false`, `prism_stage2: s1` | A5 | $\kappa z$ every round (S1 shrinkage, $z$ when one contributor), no temporal filter |
+   | `fedhera_prismagg_nogate` | `prism_kalman: true`, `prism_stage2: null` | A4 | the trust-clipped Kalman output every round after initialisation, no S2 gate |
+   | `fedhera_m2_fedavgm` | `server_momentum: 0.5`, `server_lr: 1.0` (on `sc_fedhera_m2.yaml`) | A1m | FedHera's sum $s_t=\sum_{i\in S_t}\omega_i\Delta_i$; $b_t=0.5\,b_{t-1}+s_t$ ($b_0=s_0$); $\Delta W\mathrel{+}=1.0\,b_t$ |
+   | `fedhera_m2_fedavgm_m09` | `server_momentum: 0.9`, `server_lr: 0.1` (on `sc_fedhera_m2.yaml`) | A1m | as above with $b_t=0.9\,b_{t-1}+s_t$, $\Delta W\mathrel{+}=0.1\,b_t$ |
+
+   - **Momentum in the FedHera engine (new code):** `algorithms/engine/ffm_fedhera.py` `fedhera_server_update`. It
+     follows the FedPRISM engine's FedAvgM: the buffer is per module, and modules without uploads in a round get
+     $s=0$, so their buffer decays and is still applied. With `server_momentum` 0 (every other FedHera arm,
+     including the method) the same statements as before run, bit for bit. A nonzero momentum is refused with
+     `fedhera_agg: prism`, and `server_lr` ≠ 1 without momentum is refused. The values (0.5 / 1.0 and 0.9 / 0.1)
+     were fixed by Yasmeen before any run and are not tuned.
+   - **Reference:** `fedhera_prismagg_m2`. Its seeds 10-12 are P runs while it is the B4 winner. If the full-pool
+     check makes FedPRISM r16 the method, S5 runs the reference itself (6 more runs).
+   - **Runs:** 30 (36 in that case). `fedhera_m2` itself is a P baseline (seeds 10-14). The counts of section Runs
+     and of amendment 2026-12-23 are unchanged; S5 is outside the total, like S4.
+   - Code: scripts/stage_d/registry.py S5_DATASETS / S5_ARMS / S5_SEEDS, and the configs from
+     scripts/stage_c/make_configs.py `s5_arm`.
+2. **Devices and times:**
+   - S5 runs are their own jobs, in the same (dataset, setting, seed) group as the method's run of that seed, so they
+     run on the same device model as the PRISM and FedHera arms of the group.
+   - Each is timed and placed by its base arm's measured time and peak memory (`fedhera_prismagg_m2` for the PRISM
+     ablations, `fedhera_m2` for the momentum controls). The client work is identical; only the server rule differs.
+   - In the cut order of amendment 2026-12-23 item 4, S5 comes first: S5, S4, S3, S1, S2.
+3. **Statistics (SECONDARY S5):** one family per S5 arm (5 families), `fedhera_prismagg_m2` − arm, across the
+   2 settings, with Holm across them and the rule of the secondary families (margin ≥ 0.010, one-sided paired t p_holm < 0.05,
+   bootstrap CI lower bound > 0). The family is WITHHELD until all 6 pairs are complete. S5 results are reported as
+   ablations and are not main claims. If S5 is not submitted, the families are reported as not run.
+4. **Checks** (tests/test_cp10d_0044.py, CPU): each arm reproduces its section-8 formula on the real engine path. This
+   is main.py on the DomainNet-121 fixture, with every server step of every module recomputed from its inputs by an
+   independent shadow. The engine applies exactly that update. `test_ablation_points` is reused on the engine's
+   server branch. The momentum controls equal $b_t=m\,b_{t-1}+s_t$, $\Delta W\mathrel{+}=\eta_s b_t$ on the real
+   engine path, recomputed independently from each round's uploads.

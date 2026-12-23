@@ -323,8 +323,11 @@ def _run_variant(overrides, rounds=30, seed=7):
 def test_ablation_points():
     src = (REPO / 'algorithms' / 'engine' / 'ffm_fedhera.py').read_text()
     # A1: FedHera's own sum over every upload, weights over S_t, no renormalisation
-    assert ("if fcfg['fedhera_agg'] == 'fedhera':\n            for wi, (_, d, _) in zip(w, deltas):\n"
-            "                for k, v in d.items():\n                    dense[k] = dense[k] + float(wi) * v") in src
+    # (CP-10d 0044: the loop moved into fedhera_server_update; momentum 0 runs the same statements)
+    assert ("if fcfg['fedhera_agg'] == 'fedhera':\n            fedhera_server_update(dense, deltas, w, "
+            "fcfg['server_momentum'], fcfg['server_lr'], momentum_buf)") in src
+    assert ("    if momentum <= 0:\n        for wi, (_, d, _) in zip(w, deltas):\n"
+            "            for k, v in d.items():\n                dense[k] = dense[k] + float(wi) * v\n        return") in src
     base, _ = _run_variant({})
     # A3: s2b closed output = z;  A3': s2j == s2b when pi = 1
     d_s2b, log_s2b = _run_variant({'prism_stage2': 's2b'})

@@ -1,0 +1,5 @@
+_base_ : ['./sc_fedhera_prismagg_m2.yaml']
+# Stage D block S5 (ablation A5 of docs/ALGORITHM.md section 8): S1 shrinkage every round, no temporal filter (no Kalman, no gate).
+# Identical to sc_fedhera_prismagg_m2.yaml (FedHera M2 client side) except these flags.
+prism_kalman: false
+prism_stage2: s1

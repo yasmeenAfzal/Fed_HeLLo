@@ -143,7 +143,7 @@ def pack_for(ds, arms, model, pk, pack_conf, mem):
         return R.PACK_LLM, 'LLM: 1 per job'
     if ds in PIN_PACK:
         return PIN_PACK[ds], f'{ds}: {PIN_PACK[ds]} per job (amendment 2026-12-22)'
-    arms = [R.S4_ARMS.get(a, a) for a in arms]   # CP-10d 0042: S4 plug-in arms use the plain arm's peak
+    arms = [R.timing_arm(a) for a in arms]   # CP-10d 0042 / 0044: S4 and S5 arms use their timing arm's peak
     need = [PACK_MEM_FACTOR * pk[(ds, a)] for a in arms if (ds, a) in pk]
     if len(need) < len(arms):
         return 1, 'memory unmeasured: 1 per job'
@@ -164,7 +164,7 @@ def device_pins(pk, mem):
 def fits_l40s(ds, arms, pk, mem):
     """CP-10d 0042: every arm has a measured peak and 1.3 x peak <= the L40S's usable memory."""
     usable = mem['L40S'] - CONTEXT_GB
-    arms = [R.S4_ARMS.get(a, a) for a in arms]   # S4 plug-in arms: the plain arm's peak (same client work)
+    arms = [R.timing_arm(a) for a in arms]   # S4 / S5 arms: the timing arm's peak (same client work)
     return all((ds, a) in pk and PACK_MEM_FACTOR * pk[(ds, a)] <= usable for a in arms)
 
 
@@ -225,6 +225,10 @@ def lookup(meas, job_key, arm, model, ds, allow_proxy, ratio=None, config=None):
     if arm in R.S4_ARMS:   # CP-10d 0041: block S4 arms are timed by their plain arm (same client work; server-side only)
         s, src = lookup(meas, job_key, R.S4_ARMS[arm], model, ds, allow_proxy, ratio, config)
         return s, (f'plain arm {R.S4_ARMS[arm]}: {src}' if s is not None else src)
+    if arm in R.S5_ARMS:   # CP-10d 0044: block S5 arms are timed by their base arm (same client work)
+        base = R.timing_arm(arm)
+        s, src = lookup(meas, job_key, base, model, ds, allow_proxy, ratio, config)
+        return s, (f'base arm {base}: {src}' if s is not None else src)
     s, src = _lookup(meas, job_key, arm, model, ds, allow_proxy, ratio)
     if s is not None and src.startswith('proxy: main (') and config and ds in R.MAIN:
         # CP-10d 0042: scaled by clients per round (job config / main config); rounds multiply later
@@ -376,7 +380,8 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor
     for j in runs:
         # CP-10d 0041: block S4 runs are their own jobs (same group, so the same device model as the plain arms), so
         # S4's GPU-hours are separate
-        groups[(j['dataset'], j['setting_key'], j['seed'], j['block'] == 'S4')].append(j)
+        # CP-10d 0044: the same for block S5
+        groups[(j['dataset'], j['setting_key'], j['seed'], j['block'] if j['block'] in R.OPT_IN else '')].append(j)
     pack = max_pack()
     mem = gpu_mem_gb()
     pk = pk or {}
@@ -402,7 +407,7 @@ def order_cheapest(jobs):
     for j in jobs:
         tot[j['dataset']] += j['limit_h'] or 0.0
     rank = {d: i for i, d in enumerate(sorted(tot, key=lambda d: (tot[d], d)))}
-    bo = {'P': 0, 'S2': 1, 'S1': 2, 'S3': 3, 'S4': 4}
+    bo = {'P': 0, 'S2': 1, 'S1': 2, 'S3': 3, 'S4': 4, 'S5': 5}
     return sorted(jobs, key=lambda j: (rank[j['dataset']], min(bo[b] for b in j['blocks']), j['setting_key'], j['seed'],
                                        j['arms']))
 

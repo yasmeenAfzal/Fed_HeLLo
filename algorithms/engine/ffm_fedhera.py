@@ -21,6 +21,9 @@ Per round t:
 Config keys (defaults): fedhera_tiers 'matched' (M1: per-tier r_tot = our upload of that tier spread over all modules,
 r_main = r_tot x their native ratio; main: 1/8, 2/12, 4/16 = our upload 192 / 288 / 384 columns) | 'native' (M2: 4/32, 8/48, 16/64); fedhera_safety 1.0 (M1) or 1.1 (theirs);
 fedhera_atw true; fedhera_atw_temperature 2.0; fedhera_r0 8 (their lora_r default); fedhera_agg 'fedhera' | 'prism'.
+CP-10d 0044 (Stage D block S5, "is PRISM just momentum?"): server_momentum m > 0 with fedhera_agg 'fedhera' applies
+FedAvgM to the dense update, as the FedPRISM engine does on the LoRA update: s_t = sum_i w_i Delta_i (FedHera's sum),
+b_t = m b_{t-1} + s_t (b_0 = s_0), Delta W += server_lr b_t. server_momentum 0 (default): the code path is unchanged.
 """
 import copy
 import os
@@ -59,7 +62,35 @@ def _fh_cfg(args):
         raise ValueError("fedhera_agg must be 'fedhera' or 'prism'")
     if c['fedhera_safety'] is None:
         c['fedhera_safety'] = 1.0 if c['fedhera_tiers'] == 'matched' else 1.1
+    # CP-10d 0044: FedAvgM on the dense update, defined for FedHera's own aggregation only
+    c['server_momentum'] = float(getattr(args, 'server_momentum', 0.0) or 0.0)
+    c['server_lr'] = float(getattr(args, 'server_lr', 1.0) if getattr(args, 'server_lr', None) is not None else 1.0)
+    if not 0.0 <= c['server_momentum'] < 1.0:
+        raise ValueError('server_momentum must be in [0, 1)')
+    if c['server_momentum'] == 0.0 and c['server_lr'] != 1.0:
+        raise ValueError('server_lr without server_momentum is not defined in the FedHera port')
+    if c['server_momentum'] > 0.0 and c['fedhera_agg'] != 'fedhera':
+        raise ValueError("server_momentum (FedAvgM) is defined with fedhera_agg 'fedhera' only")
     return c
+
+
+def fedhera_server_update(dense, deltas, w, momentum=0.0, server_lr=1.0, buf=None):
+    """FedHera's server rule (fedhera_agg 'fedhera'), in place on `dense`: Delta W += sum_i w_i Delta_i over every upload.
+    momentum > 0 (CP-10d 0044): FedAvgM on that sum, b = momentum b + sum (b = sum the first time; `buf` holds b per
+    module), Delta W += server_lr b for every module (modules without uploads: sum 0, b decays and is still applied, as
+    the FedPRISM engine's FedAvgM)."""
+    if momentum <= 0:
+        for wi, (_, d, _) in zip(w, deltas):
+            for k, v in d.items():
+                dense[k] = dense[k] + float(wi) * v
+        return
+    step = {k: torch.zeros_like(v) for k, v in dense.items()}
+    for wi, (_, d, _) in zip(w, deltas):
+        for k, v in d.items():
+            step[k] = step[k] + float(wi) * v
+    for k in dense:
+        buf[k] = momentum * buf[k] + step[k] if k in buf else step[k]
+        dense[k] = dense[k] + float(server_lr) * buf[k]
 
 
 def lora_modules(net, ext=False):
@@ -134,6 +165,7 @@ def ffm_fedhera(args):
                                      kalman=bool(cfg['prism_kalman']), coast=bool(cfg['prism_kalman_coast']),
                                      stage2=cfg['prism_stage2'], ess_guard=bool(cfg['prism_ess_guard'])) for k in keys}
     atw_stats, last_upload = {}, {}
+    momentum_buf = {}   # CP-10d 0044: FedAvgM buffer per module (server_momentum > 0 only)
     head_keys = [k for k in global_model if 'classifier' in k]
     head_state = {k: global_model[k].detach().cpu().clone() for k in head_keys}
 
@@ -307,9 +339,7 @@ def ffm_fedhera(args):
         w = w / w.sum()
         contrib = {}
         if fcfg['fedhera_agg'] == 'fedhera':
-            for wi, (_, d, _) in zip(w, deltas):
-                for k, v in d.items():
-                    dense[k] = dense[k] + float(wi) * v
+            fedhera_server_update(dense, deltas, w, fcfg['server_momentum'], fcfg['server_lr'], momentum_buf)
         else:
             for k in keys:
                 rows = [(wi, d[k]) for wi, (_, d, rm) in zip(w, deltas) if k in d and rm[k] > 0]

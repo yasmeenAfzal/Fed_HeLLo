@@ -388,4 +388,4 @@ def test_balance_minimises_wall_clock_and_refusal_table():
     assert MS.overall_days(big) > P.MAX_WALL_DAYS
     cut = MS.cut_report(build_fn, big, out=lines.append)
     assert cut == [('S1', 'cifar100')] and any('| S1 | cifar100 | 8 |' in x for x in lines)
-    assert any(x.startswith('smallest cut in the order S4, S3, S1, S2') for x in lines)
+    assert any(x.startswith('smallest cut in the order S5, S4, S3, S1, S2') for x in lines)

@@ -40,6 +40,29 @@ S3_ARMS = ['fedhello_original', 'fedhello_fixed']
 S4_DATASETS = list(mc.S4_DATASETS)
 S4_ARMS = dict(mc.S4_ARMS)              # {plug-in arm: plain arm}
 S4_SEEDS = [10, 11, 12]
+# SECONDARY S5 (CP-10d 0044, amendment 2026-12-23b, no results seen): pre-registered ablations of the method on the
+# FedHera client side (native tiers), OPT-IN (blocks must name 'S5'): docs/ALGORITHM.md section 8 A5' / A5 / A4 and
+# the momentum controls A1m (FedHera M2 + FedAvgM m0.5 / lr1.0 and m0.9 / lr0.1) against fedhera_prismagg_m2 (the
+# reference; its seeds 10-12 are P runs when it is the B4 winner, else S5 runs them) on the CIFAR-100 and DomainNet-121
+# main settings, seeds 10-12. Each arm is timed and placed by its base arm (same client work).
+S5_DATASETS = list(mc.S5_DATASETS)
+S5_REFERENCE = mc.S5_REFERENCE
+S5_ARMS = list(mc.S5_ARMS)
+S5_SEEDS = [10, 11, 12]
+OPT_IN = ('S4', 'S5')                  # blocks that are their own jobs and are submitted only when named
+
+
+def timing_arm(arm):
+    """The arm whose measured time / peak memory a run uses: S4 plug-in arms their plain arm, S5 arms their base arm
+    (fedhera_prismagg_m2, or fedhera_m2 for the momentum controls: client work identical, only the server rule differs);
+    else the arm itself."""
+    if arm in S4_ARMS:
+        return S4_ARMS[arm]
+    if arm in S5_ARMS:
+        return mc.S5_ARMS[arm][2]
+    return arm
+
+
 # CP-10d 0042 (amendment 2026-12-23, compute budget, no results seen): S1 (the other settings) only on CIFAR-100 and
 # DomainNet-121, all their non-main settings, seeds 10-12
 S1_DATASETS = ['cifar100', 'domainnet121']
@@ -164,6 +187,10 @@ def jobs(winner, check=True, blocks=('P', 'S1', 'S2', 'S3')):
         for ds in S4_DATASETS:
             for a in S4_ARMS:
                 add('S4', ds, _setting_key_sc(ds, MAIN[ds]), stage_c_config(ds, MAIN[ds], a), a, S4_SEEDS)
+    if 'S5' in blocks:
+        for ds in S5_DATASETS:
+            for a in [S5_REFERENCE] + S5_ARMS:   # the reference is owned by P when it is the winner (de-duplicated)
+                add('S5', ds, _setting_key_sc(ds, MAIN[ds]), stage_c_config(ds, MAIN[ds], a), a, S5_SEEDS)
     if 'S3' in blocks:
         for st in S3_SETTINGS:
             seeds = SEEDS_SHORT if rounds(cp10_config(st, 'fedprism')) >= 500 else SEEDS_FULL

@@ -15,10 +15,13 @@ CP-10d 0042 (docs/STAGE_D.md, amendment 2026-12-23): groups go to the L40S or th
 are balanced to minimise the expected wall-clock (plan.balance); prints GPU-hours per device model and per block,
 the expected wall-clock per QOS and overall, every job that uses a proxy time; refuses (exit 5) if the overall
 expected wall-clock exceeds 14 days (plan.MAX_WALL_DAYS) and prints what would need cutting: per (block, dataset)
-the runs, GPU-hours and the overall wall-clock without it, and the smallest cut in the order S4, S3, S1, S2 (largest
+the runs, GPU-hours and the overall wall-clock without it, and the smallest cut in the order S5, S4, S3, S1, S2 (largest
 segment first within a block) that reaches 14 days. P is never proposed for cutting. It chooses nothing for you.
+CP-10d 0044 (amendment 2026-12-23b): opt-in block S5 (ablations of the method on the FedHera client side); its jobs,
+runs and GPU-hours are printed on their own either way; --include-s5 submits it. S5 is first in the cut order.
 
   python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs log/ [--max-submit N]
+      [--include-s4] [--include-s5]
 """
 import argparse
 import glob
@@ -76,7 +79,7 @@ def proxy_report(jobs, out=print):
             f'seeds {", ".join(str(x) for x in sorted({s_ for s_, _ in v}))})')
 
 
-CUT_ORDER = ('S4', 'S3', 'S1', 'S2')   # never P
+CUT_ORDER = ('S5', 'S4', 'S3', 'S1', 'S2')   # never P; the opt-in blocks first
 
 
 def cut_report(build_fn, jobs, out=print):
@@ -90,7 +93,7 @@ def cut_report(build_fn, jobs, out=print):
     out(f'\nwhat would need cutting (target <= {P.MAX_WALL_DAYS:g} days expected wall-clock; nothing is cut here):')
     out('| block | dataset | runs | expected GPU-h | overall wall-clock without it (days) |')
     out('|---|---|---|---|---|')
-    for k in sorted(seg, key=lambda k: (('P', 'S1', 'S2', 'S3', 'S4').index(k[0]), -seg[k][1], k[1])):
+    for k in sorted(seg, key=lambda k: (('P', 'S1', 'S2', 'S3', 'S4', 'S5').index(k[0]), -seg[k][1], k[1])):
         w = overall_days(build_fn({k}))
         out(f'| {k[0]} | {k[1]} | {seg[k][0]} | {seg[k][1]:.1f} | {w:.1f} |')
     cut, days = [], overall_days(jobs)
@@ -172,6 +175,18 @@ def memory_report(jobs, pk, out=print, phases=None):
 
 def s4_report(s4, included, out=print):
     """CP-10d 0041: block S4 (opt-in) on its own: jobs, runs and GPU-hours, so the decision can be made first."""
+    _opt_in_report('S4', 'PRISM as a plug-in', '--include-s4', 'times of the plain arms: same client work', s4,
+                   included, out)
+
+
+def s5_report(s5, included, out=print):
+    """CP-10d 0044: block S5 (opt-in ablations of the method) on its own, as S4."""
+    _opt_in_report('S5', 'ablations of the method, FedHera client side', '--include-s5',
+                   'times of each arm\'s base arm (fedhera_prismagg_m2 or fedhera_m2): same client work', s5, included,
+                   out)
+
+
+def _opt_in_report(block, what, flag, timing, s4, included, out):
     exp = sum(j['expected_h'] or 0.0 for j in s4)
     res = sum(j['limit_h'] or 0.0 for j in s4)
     un = sum(1 for j in s4 if j['expected_h'] is None)
@@ -180,11 +195,11 @@ def s4_report(s4, included, out=print):
         by[(j['dataset'], j['gpu'])][0] += len(j['runs'])
         by[(j['dataset'], j['gpu'])][1] += j['expected_h'] or 0.0
         by[(j['dataset'], j['gpu'])][2] += j['limit_h'] or 0.0
-    out(f'block S4 (PRISM as a plug-in, opt-in; {"INCLUDED" if included else "NOT included: --include-s4"}): '
+    out(f'block {block} ({what}, opt-in; {"INCLUDED" if included else "NOT included: " + flag}): '
         f'{len(s4)} jobs, {sum(len(j["runs"]) for j in s4)} runs, expected {exp:.1f} GPU-h, reserved {res:.1f} GPU-h'
-        + (f', {un} unmeasured' if un else '') + ' (times of the plain arms: same client work)')
+        + (f', {un} unmeasured' if un else '') + f' ({timing})')
     for (ds, g), (n, e, r) in sorted(by.items()):
-        out(f'  S4 {ds} on {g}: {n} runs, expected {e:.1f} / reserved {r:.1f} GPU-h')
+        out(f'  {block} {ds} on {g}: {n} runs, expected {e:.1f} / reserved {r:.1f} GPU-h')
 
 
 def conversion_report(jobs, meas, out=print):
@@ -229,6 +244,9 @@ def main(argv=None):
     ap.add_argument('--include-s4', action='store_true',
                     help='CP-10d 0041: also submit the opt-in block S4 (PRISM as a plug-in); its GPU-hours are printed '
                          'separately either way')
+    ap.add_argument('--include-s5', action='store_true',
+                    help='CP-10d 0044: also submit the opt-in block S5 (ablations of the method on the FedHera client '
+                         'side); its GPU-hours are printed separately either way')
     a = ap.parse_args(argv)
     rec, why = R.read_b4()
     if rec is None:
@@ -237,15 +255,17 @@ def main(argv=None):
     smoke = [f for pat in a.smoke for f in glob.glob(pat)]
     pk = P.peaks(smoke)
     meas = P.measurements(smoke, a.runs)
-    blocks = ('P', 'S1', 'S2', 'S3') + (('S4',) if a.include_s4 else ())
+    blocks = ('P', 'S1', 'S2', 'S3') + (('S4',) if a.include_s4 else ()) + (('S5',) if a.include_s5 else ())
 
     def build_fn(exclude=()):
         return P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=blocks, exclude=exclude)
     jobs = build_fn()
-    # CP-10d 0042: S4 is placed together with the other blocks (one build) when included, so its groups keep one model
-    s4_all = jobs if a.include_s4 else P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk,
-                                               blocks=('P', 'S1', 'S2', 'S3', 'S4'))
-    s4_report([j for j in s4_all if j['blocks'] == ['S4']], a.include_s4)
+    # CP-10d 0042: S4 is placed together with the other blocks (one build) when included, so its groups keep one model;
+    # CP-10d 0044: the same for S5
+    opt_all = jobs if (a.include_s4 and a.include_s5) else P.build(
+        rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=('P', 'S1', 'S2', 'S3', 'S4', 'S5'))
+    s4_report([j for j in opt_all if j['blocks'] == ['S4']], a.include_s4)
+    s5_report([j for j in opt_all if j['blocks'] == ['S5']], a.include_s5)
     report(jobs)
     memory_report(jobs, pk, phases=P.peak_phases(smoke))
     proxy_report(jobs)

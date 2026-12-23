@@ -7,7 +7,9 @@ PRIMARY: one family per baseline B in registry.PRIMARY_BASELINES (fedhello_origi
   FedPRISM - B on the main setting of each of the 5 datasets, Holm across the 5 datasets; a claim per dataset when
   margin >= 0.010, one-sided paired t p_holm < 0.05 and bootstrap 95% CI lower bound > 0. Wilcoxon reported.
 SECONDARY (same rule, each family Holm across its settings): S1 per baseline across the other splits / RoC 1:1:1 of all
-  datasets; S2 per other baseline across the 5 main settings; S3 per reference across the CIFAR CP-10 settings.
+  datasets; S2 per other baseline across the 5 main settings; S3 per reference across the CIFAR CP-10 settings;
+  S4 (opt-in) plug-in - plain arm; S5 (opt-in, CP-10d 0044) fedhera_prismagg_m2 - each ablation arm across the
+  CIFAR-100 and DomainNet-121 main settings, seeds 10-12.
 A family's verdicts are WITHHELD until every pre-registered pair of it is complete (Holm needs the whole family).
 Best-over-rounds differences are reported next to the endpoint (not part of a verdict). FedPRISM = the recorded B4
 winner (docs/B4_RECORD.json); the analysis refuses to run without it.
@@ -57,6 +59,9 @@ def families(winner):
     for plug, plain in R.S4_ARMS.items():   # CP-10d 0041: opt-in block; WITHHELD unless its runs exist
         fams.append(('SECONDARY S4', f'{plug} - {plain} (PRISM as a plug-in, opt-in block)', plug,
                      [(f'{ds}/{R.MAIN[ds]}', plain, R.S4_SEEDS) for ds in R.S4_DATASETS]))
+    for a in R.S5_ARMS:   # CP-10d 0044: opt-in ablation block; WITHHELD unless its runs exist
+        fams.append(('SECONDARY S5', f'{R.S5_REFERENCE} - {a} (ablation of the method, opt-in block)',
+                     R.result_arm(R.S5_REFERENCE), [(f'{ds}/{R.MAIN[ds]}', a, R.S5_SEEDS) for ds in R.S5_DATASETS]))
     for a in R.S3_ARMS:
         members = sorted({(j['setting_key'], R.result_arm(a)) for j in planned if j['block'] == 'S3'})
         members = [(k, arm, sorted({j['seed'] for j in planned if j['block'] == 'S3' and j['setting_key'] == k}))
@@ -130,7 +135,7 @@ TARGET_FRAC, TARGET_ARM = 0.95, 'fedhera_m2'
 
 def secondary_endpoints(runs, winner, out=print):
     """CP-10d 0041 (docs/STAGE_D.md, amendment 2026-12-22): descriptive secondary endpoints for EVERY arm of every
-    Stage D setting (blocks P, S1, S2, S3, S4), no selection, no tests; complete runs of the registered seeds only.
+    Stage D setting (blocks P, S1, S2, S3, S4, S5), no selection, no tests; complete runs of the registered seeds only.
       seed SD          sample SD (ddof 1) over seeds of the endpoint (mean of the last 10 evaluated rounds)
       worst seed       the lowest endpoint over seeds
       rounds-to-target target = 0.95 x FedHera M2's mean endpoint in the same setting; per run the first evaluated
@@ -140,7 +145,7 @@ def secondary_endpoints(runs, winner, out=print):
                        logged for CIFAR-100 and DomainNet-121: the B4 collapse rule on the test set); 'n/a' where no
                        prediction statistics are logged (LEDGAR, NI, Dolly-15k)
     Returns the rows."""
-    planned = R.jobs(winner, check=False, blocks=('P', 'S1', 'S2', 'S3', 'S4'))
+    planned = R.jobs(winner, check=False, blocks=('P', 'S1', 'S2', 'S3', 'S4', 'S5'))
     seeds = defaultdict(set)
     for j in planned:
         seeds[(j['setting_key'], j['result_arm'])].add(j['seed'])
