@@ -319,6 +319,8 @@ def check_one(ds, setting, arm, tag, log_root='log', rounds=SMOKE_ROUNDS, wall=N
         if wall is not None:
             row['s_round_full'] = wall / rounds
             row['s_round_source'] = 'wall / rounds (includes loading)'
+        if row.get('peak_gpu'):   # CP-10d 0049: the device of an original-engine run (main.py's STAGE_C_PEAK_MEM)
+            row['gpu'] = row['peak_gpu']
     row['ok'] = bool(good)
     if not good and 'error' not in row:
         row['error'] = 'incomplete or invalid metric'

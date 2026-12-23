@@ -20,11 +20,22 @@ segment first within a block) that reaches 14 days. P is never proposed for cutt
 CP-10d 0044 (amendment 2026-12-23b): opt-in block S5 (ablations of the method on the FedHera client side); its jobs,
 runs and GPU-hours are printed on their own either way; --include-s5 submits it. S5 is first in the cut order.
 
+CP-10d 0049 (sweep D, docs/SWEEP_D.md): --sweep-safe writes scripts/stage_d/submit_safe.sh with ONLY the jobs whose
+configs no sweep-D outcome can change, and scripts/stage_d/sweep_pins.json (the device model of every (dataset,
+setting, seed) group of the full plan, the safe runs with their resolved-config hashes, the next job id). Held: every
+run of the method arm (fedhera_prismagg_m2), all of S5 (its reference is the method), every FedHera-family arm
+(config method 'fedhera') on CIFAR-100 (lr may become lr_F), and any FedHera-D arm (fedhera_d_beta > 0). Prints jobs,
+runs, GPU-hours and wall-clock of the safe part and of the held part (as configured now). --sweep-held, later,
+writes scripts/stage_d/submit_held.sh: every run of the then-current plan not in the safe list, on the pinned models;
+it refuses if a safe run's config has changed since.
+
   python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs log/ [--max-submit N]
-      [--include-s4] [--include-s5]
+      [--include-s4] [--include-s5] [--sweep-safe | --sweep-held]
 """
 import argparse
 import glob
+import hashlib
+import json
 import os
 import sys
 from collections import defaultdict
@@ -37,6 +48,10 @@ OUT_DIR = os.environ.get('STAGE_D_SUBMIT_DIR') or os.path.join(R.REPO, 'scripts'
 OUT = os.path.join(OUT_DIR, 'submit_all.sh')
 SMOKE_OUT = (os.path.join(OUT_DIR, 'smoke_submit_all.sh') if os.environ.get('STAGE_D_SUBMIT_DIR')
              else os.path.join(R.REPO, 'scripts', 'stage_c', 'smoke_submit_all.sh'))
+SAFE_OUT = os.path.join(OUT_DIR, 'submit_safe.sh')       # CP-10d 0049
+HELD_OUT = os.path.join(OUT_DIR, 'submit_held.sh')
+PINS = os.path.join(OUT_DIR, 'sweep_pins.json')
+METHOD_ARM = 'fedhera_prismagg_m2'                          # the arm an ADOPTED sweep-D amendment changes
 SMOKE_LINES = ('bash scripts/stage_c/submit_smoke_half.sh A L40S 16:00:00\n'
                'bash scripts/stage_c/submit_smoke_half.sh B RTX6000 16:00:00\n')
 
@@ -80,6 +95,7 @@ def proxy_report(jobs, out=print):
 
 
 CUT_ORDER = ('S5', 'S4', 'S3', 'S1', 'S2')   # never P; the opt-in blocks first
+PREFER_FIRST = (('S2', 'natural_instruction'), ('S2', 'dolly15k'))   # CP-10d 0049: printed alternative only
 
 
 def cut_report(build_fn, jobs, out=print):
@@ -109,6 +125,19 @@ def cut_report(build_fn, jobs, out=print):
     else:
         out(f'!! even without every S block the expected wall-clock is {days:.1f} days: P alone exceeds '
             f'{P.MAX_WALL_DAYS:g} days')
+    # CP-10d 0049 (Yasmeen): the same search, but S2 on NI and Dolly-15k first (largest first), then the order above.
+    # Printed only; a cut needs a dated amendment.
+    pref = [k for k in PREFER_FIRST if k in seg]
+    rest = [k for b in CUT_ORDER for k in sorted((k for k in seg if k[0] == b and k not in pref), key=lambda k: -seg[k][1])]
+    cut2, days2 = [], overall_days(jobs)
+    for k in sorted(pref, key=lambda k: -seg[k][1]) + rest:
+        if days2 <= P.MAX_WALL_DAYS:
+            break
+        cut2.append(k)
+        days2 = overall_days(build_fn(set(cut2)))
+    if days2 <= P.MAX_WALL_DAYS:
+        out(f'cut preferring S2 on NI / Dolly-15k first, reaching {days2:.1f} days: '
+            + ', '.join(f'{b} {d}' for b, d in cut2))
     return cut
 
 
@@ -240,6 +269,124 @@ def conversion_report(jobs, meas, out=print):
     return bad == 0
 
 
+# ------------------------------------------------------------------------------------------ CP-10d 0049 sweep D
+_CFG = {}
+
+
+def resolved(config):
+    """The resolved config of a registry run (config/<config>, _base_ chain followed) as a plain dict."""
+    if config not in _CFG:
+        from mmengine.config import Config
+        _CFG[config] = Config.fromfile(os.path.join(R.REPO, 'config', config)).to_dict()
+    return _CFG[config]
+
+
+def config_hash(config):
+    return hashlib.sha256(json.dumps(resolved(config), sort_keys=True, default=str).encode()).hexdigest()
+
+
+def held_reason(run, winner):
+    """Why an ADOPTED sweep-D amendment (docs/SWEEP_D.md) could change this run, or None if it cannot."""
+    c = resolved(run['config'])
+    if run['arm'] in (METHOD_ARM, winner):
+        return 'the method arm'
+    if run['block'] == 'S5':
+        return 'S5 (its reference is the method)'
+    if float(c.get('fedhera_d_beta') or 0.0) > 0:
+        return 'FedHera-D'
+    if run['dataset'] == 'cifar100' and c.get('method') == 'fedhera':
+        return 'CIFAR-100 FedHera family (local_lr may become lr_F)'
+    return None
+
+
+def part_report(name, jobs, out=print):
+    exp = sum(j['expected_h'] or 0.0 for j in jobs)
+    res = sum(j['limit_h'] or 0.0 for j in jobs)
+    out(f'{name}: {len(jobs)} jobs, {sum(len(j["runs"]) for j in jobs)} runs, expected {exp:.1f} GPU-h, '
+        f'reserved {res:.1f} GPU-h')
+    by = defaultdict(lambda: [0, 0, 0.0, 0.0])
+    for j in jobs:
+        b = by[(j['dataset'], j['gpu'])]
+        b[0] += 1
+        b[1] += len(j['runs'])
+        b[2] += j['expected_h'] or 0.0
+        b[3] += j['limit_h'] or 0.0
+    for (ds, g), (n, r, e, l_) in sorted(by.items()):
+        out(f'  {name} {ds} on {g}: {n} jobs, {r} runs, expected {e:.1f} / reserved {l_:.1f} GPU-h')
+    we = wall_clock(jobs)
+    for qos in sorted(we):
+        out(f'  {name} wall-clock, QOS {qos}, {R.CONCURRENT_PER_QOS} concurrent: expected {we[qos]:.1f} h '
+            f'({we[qos] / 24:.1f} days)')
+    out(f'  {name} wall-clock overall: expected {max(we.values()) if we else 0.0:.1f} h '
+        f'({(max(we.values()) if we else 0.0) / 24:.1f} days)')
+    return exp, res
+
+
+def sweep_safe(build_fn, jobs, winner, blocks, out=print):
+    """Split the full plan `jobs` into the safe part (written) and the held part (reported); write the pins."""
+    pins = {(j['dataset'], j['setting_key'], j['seed']): j['gpu'] for j in jobs}
+    safe = build_fn(keep=lambda r: held_reason(r, winner) is None, pins=pins)
+    held = build_fn(keep=lambda r: held_reason(r, winner) is not None, pins=pins)
+    why = defaultdict(int)
+    for j in held:
+        for r in j['runs']:
+            why[held_reason(r, winner)] += 1
+    out('\n== sweep-safe split (docs/SWEEP_D.md; device model of every group pinned from the full plan)')
+    part_report('SAFE', safe, out)
+    part_report('HELD (as configured now; an ADOPTED amendment changes it)', held, out)
+    out('  held runs by reason: ' + ', '.join(f'{k}: {v}' for k, v in sorted(why.items())))
+    w = wall_clock(safe + held)
+    out(f'  safe then held, in that order: expected overall wall-clock {max(w.values()) if w else 0.0:.1f} h '
+        f'({(max(w.values()) if w else 0.0) / 24:.1f} days)')
+    runs = sorted({(r['config'], r['seed']) for j in safe for r in j['runs']})
+    json.dump({'winner': winner, 'blocks': list(blocks),
+               'pins': [[ds, key, seed, g] for (ds, key, seed), g in sorted(pins.items())],
+               'safe_runs': [[c, k, config_hash(c)] for c, k in runs], 'next_job_id': len(safe)},
+              open(PINS, 'w'), indent=1)
+    open(SAFE_OUT, 'w').write(''.join(line_of(i, j) for i, j in enumerate(safe)))
+    out(f'wrote {SAFE_OUT} ({len(safe)} lines) and {PINS} ({len(pins)} group pins, {len(runs)} safe runs)')
+    return safe, held
+
+
+def sweep_held(build_fn, winner, out=print):
+    """The later submit: every run of the current plan not in the safe list, on the pinned device models."""
+    if not os.path.exists(PINS):
+        out(f'!! {PINS} not found: run --sweep-safe first (it records the group pins)')
+        return None
+    d = json.load(open(PINS))
+    changed = [(c, k) for c, k, h in d['safe_runs'] if not os.path.exists(os.path.join(R.REPO, 'config', c))
+               or config_hash(c) != h]
+    if changed:
+        out(f'!! {len(changed)} safe runs have a changed or missing config since --sweep-safe (e.g. {changed[:3]}): '
+            'nothing written')
+        return None
+    safe = {(c, k) for c, k, _ in d['safe_runs']}
+    pins = {(ds, key, seed): g for ds, key, seed, g in d['pins']}
+    held = build_fn(keep=lambda r: (r['config'], r['seed']) not in safe, pins=pins)
+    new = sorted({(j['dataset'], j['setting_key'], j['seed']) for j in held} - set(pins))
+    if new:
+        out(f'  {len(new)} groups have no pin (new since --sweep-safe): placed by the planner, e.g. {new[:3]}')
+    part_report('HELD', held, out)
+    first = int(d['next_job_id'])
+    open(HELD_OUT, 'w').write(''.join(line_of(first + i, j) for i, j in enumerate(held)))
+    out(f'wrote {HELD_OUT} ({len(held)} lines, job ids from {first})')
+    return held
+
+
+def unmeasured_report(un, meas, smoke, out=print):
+    """CP-10d 0049: per unmeasured (dataset, timing arm): what the measurements and the latest smoke rows hold for it,
+    so the reason is visible (no main-setting time, a failed smoke row, a row with no device model, ...)."""
+    rows = P.smoke_rows(smoke)
+    todo = sorted({(j['dataset'], R.timing_arm(a_)) for j in un for a_, s in zip(j['arms'], j['s_round']) if s is None})
+    out(f'unmeasured (dataset, timed arm): {len(todo)}')
+    for ds, arm in todo:
+        have = sorted(f'{k}@{g}' for (k, a_, g) in meas if a_ == arm and k.startswith(ds + '/'))
+        sm = [(s_, r.get('ok'), r.get('s_round_full') is not None, r.get('gpu') or r.get('peak_gpu'), r.get('error'))
+              for (d, s_, a_), (_, _, rs) in rows.items() if d == ds and a_ == arm for r in rs]
+        out(f'  {ds} {arm}: measured at {", ".join(have) or "nothing"}; smoke rows (setting, ok, has time, device, '
+            f'error): {sm or "none"}')
+
+
 def files_for(jobs, max_submit=None):
     lines = [line_of(i, j) for i, j in enumerate(jobs)]
     if not max_submit or max_submit >= len(lines):
@@ -260,7 +407,14 @@ def main(argv=None):
     ap.add_argument('--include-s5', action='store_true',
                     help='CP-10d 0044: also submit the opt-in block S5 (ablations of the method on the FedHera client '
                          'side); its GPU-hours are printed separately either way')
+    ap.add_argument('--sweep-safe', action='store_true',
+                    help='CP-10d 0049: write submit_safe.sh (only jobs no sweep-D outcome can change) and sweep_pins.json')
+    ap.add_argument('--sweep-held', action='store_true',
+                    help='CP-10d 0049: later, write submit_held.sh (the rest, on the pinned device models)')
     a = ap.parse_args(argv)
+    if a.sweep_safe and a.sweep_held:
+        print('!! --sweep-safe and --sweep-held are separate steps')
+        return 2
     rec, why = R.read_b4()
     if rec is None:
         print(f'!! {why}')
@@ -270,8 +424,9 @@ def main(argv=None):
     meas = P.measurements(smoke, a.runs)
     blocks = ('P', 'S1', 'S2', 'S3') + (('S4',) if a.include_s4 else ()) + (('S5',) if a.include_s5 else ())
 
-    def build_fn(exclude=()):
-        return P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=blocks, exclude=exclude)
+    def build_fn(exclude=(), keep=None, pins=None):
+        return P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=blocks, exclude=exclude,
+                       keep=keep, pins=pins)
     jobs = build_fn()
     # CP-10d 0042: S4 is placed together with the other blocks (one build) when included, so its groups keep one model;
     # CP-10d 0044: the same for S5
@@ -291,6 +446,7 @@ def main(argv=None):
         ex = sorted({(j['setting_key'], a_) for j in un for a_, s in zip(j['arms'], j['s_round']) if s is None})
         print(f'!! {len(un)} jobs have no measurement (e.g. {ex[:3]}): no submit file written. '
               'Run the smoke (bash scripts/stage_c/smoke_submit_all.sh) and pass --smoke / --runs.')
+        unmeasured_report(un, meas, smoke)
         return 4
     days = overall_days(jobs)
     if days > P.MAX_WALL_DAYS:
@@ -298,6 +454,11 @@ def main(argv=None):
         cut_report(build_fn, jobs)
         return 5
     print(f'overall expected wall-clock {days:.1f} days <= {P.MAX_WALL_DAYS:g} days')
+    if a.sweep_safe:
+        sweep_safe(build_fn, jobs, rec['winner'], blocks)
+        return 0
+    if a.sweep_held:
+        return 0 if sweep_held(build_fn, rec['winner']) is not None else 6
     for old in glob.glob(os.path.join(OUT_DIR, 'submit_wave_*.sh')) + [OUT]:
         if os.path.exists(old):
             os.remove(old)

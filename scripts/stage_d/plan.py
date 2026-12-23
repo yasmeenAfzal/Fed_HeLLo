@@ -187,7 +187,10 @@ def measurements(smoke_files=(), run_paths=()):
     for _, (job, f, rows) in smoke_rows(smoke_files).items():
         for r in rows:
             if r.get('ok') and r.get('s_round_full'):
-                vals[(f"{r['dataset']}/{r['setting']}", r['arm'], gpu_model(r.get('gpu')))].append(
+                # CP-10d 0049: original-engine rows carry no 'gpu' (no run manifest); their device is the one main.py's
+                # STAGE_C_PEAK_MEM record names (peak_gpu). Without it they matched no device model and every job of
+                # those arms was UNMEASURED.
+                vals[(f"{r['dataset']}/{r['setting']}", r['arm'], gpu_model(r.get('gpu') or r.get('peak_gpu')))].append(
                     (float(r['s_round_full']), f'smoke {job}'))
     if run_paths:
         from cp10_runs import load_runs
@@ -372,10 +375,13 @@ def balance(options, max_moves=2000):
 
 
 def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False, pk=None,
-          exclude=()):
+          exclude=(), keep=None, pins=None):
     """pk: {(dataset, arm): measured peak GB} (peaks()); None = no memory measurements (every non-LLM job 1 run, every
-    group on the RTX PRO 6000). exclude: {(block, dataset)} left out (make_submit's what-to-cut table)."""
-    runs = [j for j in R.jobs(winner, check=False, blocks=blocks) if (j['block'], j['dataset']) not in set(exclude)]
+    group on the RTX PRO 6000). exclude: {(block, dataset)} left out (make_submit's what-to-cut table).
+    CP-10d 0049 (make_submit --sweep-safe / --sweep-held): keep(run) -> bool keeps only those runs; pins
+    {(dataset, setting_key, seed): model} fixes the device model of those groups (no balancing for them)."""
+    runs = [j for j in R.jobs(winner, check=False, blocks=blocks) if (j['block'], j['dataset']) not in set(exclude)
+            and (keep is None or keep(j))]
     groups = defaultdict(list)
     for j in runs:
         # CP-10d 0041: block S4 runs are their own jobs (same group, so the same device model as the plain arms), so
@@ -394,6 +400,8 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor
         ds = u[0]
         arms = sorted({j['arm'] for g in gs for j in groups[g]})
         models = [PIN_GPU[ds]] if ds in PIN_GPU else (GPUS if fits_l40s(ds, arms, pk, mem) else ['RTX6000'])
+        if pins and tuple(u) in pins:
+            models = [pins[tuple(u)]]
         options[u] = {m: [x for g in sorted(gs) for x in _group_jobs(
             ds, u[1], u[2], sorted(groups[g], key=lambda j: j['arm']), m, meas, allow_proxy, floor_unmeasured, pk,
             pack, mem, ratio, pinned=len(models) == 1)] for m in models}
