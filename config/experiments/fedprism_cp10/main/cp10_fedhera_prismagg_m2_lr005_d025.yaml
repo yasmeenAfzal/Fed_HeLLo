@@ -1,0 +1,4 @@
+_base_ : ['./cp10_fedhera_prismagg_m2.yaml']
+# CP-10d 0046 development sweep D (docs/SWEEP_D.md): PRISM (the frozen method); only the keys below change.
+local_lr: 0.005
+fedhera_d_beta: 0.25

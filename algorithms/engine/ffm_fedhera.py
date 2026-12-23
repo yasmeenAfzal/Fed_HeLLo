@@ -24,6 +24,9 @@ fedhera_atw true; fedhera_atw_temperature 2.0; fedhera_r0 8 (their lora_r defaul
 CP-10d 0044 (Stage D block S5, "is PRISM just momentum?"): server_momentum m > 0 with fedhera_agg 'fedhera' applies
 FedAvgM to the dense update, as the FedPRISM engine does on the LoRA update: s_t = sum_i w_i Delta_i (FedHera's sum),
 b_t = m b_{t-1} + s_t (b_0 = s_0), Delta W += server_lr b_t. server_momentum 0 (default): the code path is unchanged.
+CP-10d 0046 (development sweep, docs/SWEEP_D.md): fedhera_d_beta > 0 adds FedHera-D, the drift-corrected local step
+of utils/fedhera_d.py (the applied dense update of the previous round, mapped onto each client's prefix factors, mixed
+into the prefix gradients). fedhera_d_beta 0 (default): no hook, the code path is unchanged.
 """
 import copy
 import os
@@ -49,7 +52,8 @@ from .ffm_prism import (_cfg, _args_dict, _load_partition_with_holdout, LocalUpd
 
 FEDHERA_DEFAULTS = dict(fedhera_tiers='matched', fedhera_safety=None, fedhera_atw=True, fedhera_atw_temperature=2.0,
                         fedhera_r0=8, fedhera_agg='fedhera',
-                        fedhera_agg_renorm=False, fedhera_agg_exclude_tail=False)   # CP-10d 0045 (S5), FedHera sum only
+                        fedhera_agg_renorm=False, fedhera_agg_exclude_tail=False,   # CP-10d 0045 (S5), FedHera sum only
+                        fedhera_d_beta=0.0)   # CP-10d 0046: drift-corrected client step (utils/fedhera_d.py), 0 = off
 _MOD_RE = re.compile(r'layer\.(\d+)\.attention\.attention\.(query|value)$')
 # CP-10d 0030: the same modules in BERT (LEDGAR) and the two causal LMs (LLaMA-style, OPT); used only off CIFAR-100
 _MOD_RE_EXT = re.compile(r'layers?\.(\d+)\.(?:attention\.attention|attention\.self|self_attn)\.(query|value|q_proj|v_proj)$')
@@ -75,6 +79,9 @@ def _fh_cfg(args):
     c['fedhera_agg_renorm'], c['fedhera_agg_exclude_tail'] = bool(c['fedhera_agg_renorm']), bool(c['fedhera_agg_exclude_tail'])
     if (c['fedhera_agg_renorm'] or c['fedhera_agg_exclude_tail']) and c['fedhera_agg'] != 'fedhera':
         raise ValueError("fedhera_agg_renorm / fedhera_agg_exclude_tail are defined with fedhera_agg 'fedhera' only")
+    c['fedhera_d_beta'] = float(c['fedhera_d_beta'] or 0.0)
+    if not 0.0 <= c['fedhera_d_beta'] < 1.0:
+        raise ValueError('fedhera_d_beta must be in [0, 1)')
     return c
 
 
@@ -186,6 +193,10 @@ def ffm_fedhera(args):
                                      stage2=cfg['prism_stage2'], ess_guard=bool(cfg['prism_ess_guard'])) for k in keys}
     atw_stats, last_upload = {}, {}
     momentum_buf = {}   # CP-10d 0044: FedAvgM buffer per module (server_momentum > 0 only)
+    corr = None         # CP-10d 0046: FedHera-D (fedhera_d_beta > 0 only)
+    if fcfg['fedhera_d_beta'] > 0:
+        from utils.fedhera_d import FactorDirection
+        corr = FactorDirection(fcfg['fedhera_d_beta'])
     head_keys = [k for k in global_model if 'classifier' in k]
     head_state = {k: global_model[k].detach().cpu().clone() for k in head_keys}
 
@@ -323,9 +334,12 @@ def ffm_fedhera(args):
                                              torch.cat([now[k][0], start_f[k][0]], 0).double())
                                   for k in keys if k in now and k in start_f})
                 local_solver.epoch_hook = hook
+            if corr is not None:   # CP-10d 0046: None in round 0 and when no module has a direction
+                local_solver.grad_hook = corr.client_hook(pt)
             _, loss, _ = local_solver.lora_tuning(model=model, ldr_train=loaders[i], args=args, client_index=len(deltas),
                                                   client_real_id=i, round=t, hete_group_id=g)
             local_solver.epoch_hook = None
+            local_solver.grad_hook = None
             if drift is not None:
                 drift.train_oracle(oracle_start, loaders[i], args, rng_start, o_ep)
                 drift.add_client(i, g, range(l), n_true[i], c_ep, o_ep)
@@ -383,6 +397,12 @@ def ffm_fedhera(args):
             for i, f in last_upload.items():
                 atw_stats[i] = (fh.atw_score(f, dense, dn), t)
         times['aggregate'] = time.time() - t3
+        d_row = None
+        if corr is not None:   # CP-10d 0046: the applied update of this round is the next round's direction
+            d_row = {'beta': corr.beta, 'bytes_down_extra': int(corr.bytes_down), 'modules_with_dir': len(corr.u)}
+            corr.bytes_down = 0
+            corr.end_round(dense_before, dense)
+            d_row['mean_cos_prev_dir'] = (float(np.mean(list(corr.last_cos.values()))) if corr.last_cos else None)
         drift_row = None
         if drift is not None:
             eye = {k: torch.eye(specs[k][1], dtype=torch.float64) for k in keys}
@@ -444,7 +464,7 @@ def ffm_fedhera(args):
             'update_norm': float(torch.sqrt(sum(((dense[k] - dense_before[k]).float() ** 2).sum() for k in keys))),
             'prism_contributors': contrib or None,
             'global_drift': None if drift_row is None else drift_row['global_drift'],
-            'times_s': times})
+            'times_s': times, **({'fedhera_d': d_row} if d_row is not None else {})})
         if drift_row is not None:
             log.append('drift.jsonl', drift_row)
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})

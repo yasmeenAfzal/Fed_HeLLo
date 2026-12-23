@@ -1,0 +1,4 @@
+_base_ : ['./cp10_fedhera_m2.yaml']
+# CP-10d 0046 development sweep D, step H (headroom, not a method): FedHera M2 with every client in the top tier, IID data.
+heterogeneous_group: [0, 0, 1]
+iid: 1
