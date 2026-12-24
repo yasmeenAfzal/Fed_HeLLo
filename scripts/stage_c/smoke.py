@@ -46,6 +46,9 @@ LLM_EVAL = "prism_eval_schedule = 'sparse'\nprism_eval_test_every = 1000000\npri
 LLM_EVAL += "stage_c_eval_compare = 256\n"   # first 256 test prompts (8 batches of 32)
 MEMORY_RESMOKE_DS = ('ledgar', 'dolly15k', 'natural_instruction')   # CP-10d 0042: re-measure peaks / phases
 MEMORY_RESMOKE_MAX = 11   # runs per re-smoke job (one at a time, 24 h): LEDGAR's 22 arms in two jobs
+# CP-10d 0052: LEDGAR's FIM runs from round 50 on (fim_prior_epoch 50), so a 3-round smoke never measured its memory;
+# the smoke runs it once, in round 3 (t = 2), so the peak includes it (the round time then includes one FIM pass).
+SMOKE_FIM = {'ledgar': "fim_prior_epoch = 1\nfim_every_iter = 2\n"}
 SMOKE_DIR = os.path.join(REPO, 'config', 'experiments', 'stage_c_smoke')
 SC = os.path.join(REPO, 'config', 'experiments', 'stage_c')
 
@@ -220,6 +223,8 @@ def write(rounds=SMOKE_ROUNDS, check=False):
                 f"_base_ = ['../../../stage_c/{ds}/{setting}/sc_{arm}.yaml']\nround = {rounds}\n")
         if ds in mc.LLM:
             body += LLM_EVAL
+        if ds in SMOKE_FIM:
+            body += SMOKE_FIM[ds]
         if check:
             if not os.path.exists(path) or open(path).read() != body:
                 diff.append(path)

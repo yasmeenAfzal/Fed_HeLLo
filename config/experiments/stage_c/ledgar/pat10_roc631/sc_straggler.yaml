@@ -8,3 +8,5 @@ heterogeneous_group0_lora: 6
 heterogeneous_group1_lora: 6
 heterogeneous_group2_lora: 6
 prism_static_layers: [[0, 2, 4, 6, 8, 10], [0, 2, 4, 6, 8, 10], [0, 2, 4, 6, 8, 10]]
+# CP-10d 0052: each batch of 128 in chunks of 32 rows, one optimizer step (STAGE_D amendment 2026-12-24b)
+train_micro_batch: 32

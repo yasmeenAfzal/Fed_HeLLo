@@ -340,3 +340,72 @@ carries the suffix "c". Recorded by `python scripts/stage_d/record_b4.py --amend
    arms equals its formula recomputed independently, both as allocated and with tail-only and skipped uploads forced
    in the probe's allocation; every PRISM step of the noshrink arm equals an independent shadow of the gate, the
    Kalman filter and the closed-gate raw mean, with the gate seen both open and closed.
+
+## Amendment 2026-12-24
+
+CP-10d 0051. Yasmeen, 2026-12-24, with no Stage D result seen (no Stage D run submitted). Compute and submission only: no run, arm,
+seed, config, endpoint or statistic changes. Re-hash with `python scripts/stage_d/record_b4.py --amend 2026-12-24`.
+
+1. **Capacity (Yasmeen's check, 2026-12-24):** the L40S has 9 GPUs in total (aoraki31-33), all in use; the RTX PRO
+   6000 has 32 (4 nodes × 8), 25 in use by others. Both rtx6000 QOS have OverPartQOS (8 + 4 jobs).
+2. **RTX6000 first:** every (dataset, setting, seed) group runs on the RTX PRO 6000, except groups already pinned in
+   scripts/stage_d/sweep_pins.json, which keep their model. One device model per group, as before. The balancing of
+   amendment 2026-12-23 is not used.
+3. **Packing on the RTX PRO 6000 by measured peak:** within a group, in arm order, a run joins the current job while
+   the job holds fewer than the cap (3 on CIFAR-100 and DomainNet-121, 2 on LEDGAR, Natural Instructions and
+   Dolly-15k) and the sum of the measured peaks of its runs stays at most 85 GB. This replaces LEDGAR 1 per GPU
+   (amendment 2026-12-22) and NI / Dolly 1 per job. An arm with no measured peak runs alone. Runs that share a GPU are
+   separate processes with their own seeds, so packing changes no result. Two LEDGAR or NI / Dolly runs share a GPU
+   only when their re-measured peaks add up to at most 85 GB (the memory changes of amendment 2026-12-24b and the
+   re-smoke).
+4. **Wall-clock and the 14-day check:** jobs of a model start in file order on a conservative planned concurrency,
+   8 RTX6000 jobs and 3 L40S jobs (scripts/sbatch/aoraki_plan_slots.conf), whatever the QOS limits. The 14-day refusal
+   applies to the full submit and to `--sweep-held`; `--sweep-safe` writes its files whatever the full plan's
+   wall-clock (SWEEP_D amendment 2026-12-23b).
+5. **Submission:** RTX6000 jobs are spread over rtx6000_unlimited and rtx6000_advanced by round-robin in proportion to
+   MaxJobsPU (8 : 4 = 2 : 1) in file order (scripts/sbatch/aoraki_qos.conf; a QOS can be turned off there; gpu_unlimited
+   is off until its limit is known). L40S stays on gpu_advanced. Partition, pin and every other sbatch flag are
+   unchanged.
+
+## Amendment 2026-12-24b
+
+CP-10d 0051. Yasmeen, 2026-12-24, with no Stage D result seen (no Stage D run submitted). These are implementation details: the
+computed update and the evaluation are the same, and no arm, seed, config value of the method, endpoint or statistic
+changes. Re-hash with `python scripts/stage_d/record_b4.py --amend 2026-12-24b` (after 2026-12-24).
+
+1. **LEDGAR micro-batching (Yasmeen: yes).** The training batch stays 128 (512 tokens). Each batch's forward and
+   backward run in chunks of 32 rows (`train_micro_batch: 32`, utils/micro_batch.py). Each chunk's mean loss is
+   scaled by (rows / 128), the gradients add up, and there is one optimizer step per batch, as before. For LEDGAR's
+   row-mean cross-entropy this is the full-batch gradient up to floating-point summation order. The key is refused
+   on any other dataset.
+   - **Dropout:** every nn.Dropout (BERT and LoRA) draws one mask for the whole batch at its first call and each
+     chunk uses its rows. So the masks and the RNG consumed do not depend on the chunk size, and every later random
+     draw is the same. With activation recomputation (fedplora) the recomputed forward reuses the mask.
+   - **Arms:** the key is in every LEDGAR arm of this repository's engines (fedprism, fedhera, rankhet), alike. The
+     three arms that run the unmodified original Fed-HeLLo engine (fedhello_original, exclusive_original,
+     straggler_original) keep the original code and configs. They train the full batch at once, which is the same
+     update within floating-point tolerance, but they draw dropout through torch's own kernel. Original code is
+     never modified.
+   - **Proof (tests/test_cp10d_0051.py, CPU, the env's versions):**
+     - chunks of 16, 7 and 1 rows give the gradient of one chunk within fp tolerance, with dropout 0.1, and leave
+       the RNG state identical;
+     - with dropout 0 the chunked gradient equals the stock full-batch backward;
+     - the same holds under non-reentrant checkpointing;
+     - 3 AdamW steps of the engines' local training give the same LoRA weights;
+     - real LEDGAR runs through main.py (fedprism, fedhera_m2, fedplora) give the same training loss and test
+       macro-F1 every round.
+2. **LEDGAR FIM in the smoke:** LEDGAR's FIM runs from round 50, so a 3-round smoke never measured its memory. The
+   smoke wrappers (only) set `fim_prior_epoch = 1`, `fim_every_iter = 2`, so the smoke's round 3 runs one FIM pass
+   and the measured peak includes it. The Stage D configs are unchanged.
+3. **NI / Dolly evaluation memory.** The smoke's evaluation also ran the unchunked comparison pass (stage_c_eval_compare,
+   256 prompts in batches of 32 at once). That pass happens only in the smoke, but its memory was counted in the
+   evaluation peak and in peak_gb, which sizes the packing. It is now recorded separately (`eval_compare` in
+   peak_phases), with caches freed before and after. The comparison itself still runs and must still be identical.
+   Each generation and teacher-forced batch also returns its cached blocks (torch.cuda.empty_cache). Generation
+   grows the KV cache one token at a time, so finished blocks stay reserved and fragmented. Nothing computed
+   changes: the same model, prompts, chunks of 8 rows, greedy decoding and at most 128 new tokens. NI / Dolly stay
+   on the RTX PRO 6000. They pack 2 per GPU when the re-measured peaks of the two runs add up to at most 85 GB
+   (amendment 2026-12-24).
+4. **Re-smoke (you submit):** `python scripts/stage_c/smoke.py memory --write scripts/stage_c/memory_resmoke.sh`,
+   then `bash scripts/stage_c/memory_resmoke.sh`. This covers every LEDGAR, Dolly and NI arm on the RTX PRO 6000, one
+   run per GPU. Then run `python scripts/stage_c/smoke.py merge` and give the merged file to `make_submit.py --smoke`.

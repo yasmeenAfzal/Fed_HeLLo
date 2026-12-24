@@ -7,6 +7,11 @@ arm) on the dataset's main setting; other settings of that dataset use it (flagg
 CP-10 confirmation runs (--runs log/). Incomplete runs are never used. An unmeasured job stops the whole file.
 Prints: the number of jobs; GPU-hours (expected = measured, reserved = limits) per dataset and per device model; the
 expected wall-clock time with 8 concurrent jobs per QOS (each model has its own QOS; jobs start in file order).
+CP-10d 0051: each device model may use several QOS (scripts/sbatch/aoraki_qos.conf, MODEL QOS MAX_JOBS on|off, in fill
+order); its concurrency is the sum of its `on` QOS limits (RTX6000: rtx6000_unlimited 8 + rtx6000_advanced 4; L40S:
+gpu_advanced 8; gpu_unlimited off until its limit is known). Every line gets its QOS as the 7th argument: per device
+model, a round-robin over its `on` QOS in proportion to MaxJobsPU (8 : 4 = 2 : 1) in file order; the wall-clock runs
+each QOS's jobs on its own slots and takes the latest end.
 With a per-user submit limit N (--max-submit N, from `sacctmgr show assoc user=$USER format=MaxSubmitJobs,...`):
 waves scripts/stage_d/submit_wave_01.sh, ... of at most N lines each, cheapest datasets first; submit a wave when the
 previous one has left the queue.
@@ -28,6 +33,8 @@ run of the method arm (fedhera_prismagg_m2), all of S5 (its reference is the met
 runs, GPU-hours and wall-clock of the safe part and of the held part (as configured now). --sweep-held, later,
 writes scripts/stage_d/submit_held.sh: every run of the then-current plan not in the safe list, on the pinned models;
 it refuses if a safe run's config has changed since.
+CP-10d 0051: --sweep-safe writes its files whatever the full plan's wall-clock (printed, with the cut table when over 14
+days); the 14-day refusal applies to --sweep-held and the full submit only.
 
   python scripts/stage_d/make_submit.py --smoke log/stage_c_smoke_*/smoke.json --runs log/ [--max-submit N]
       [--include-s4] [--include-s5] [--sweep-safe | --sweep-held]
@@ -66,13 +73,55 @@ def qos_of():
 
 
 def line_of(i, j):
+    """CP-10d 0051: the QOS (plan.assign_qos) is the 7th argument when set."""
     return (f"bash scripts/stage_d/submit_job.sh {j['gpu']} {j['time']} {i} {j['seed']} "
-            f"{':'.join(j['configs'])} {':'.join(j['arms'])}\n")
+            f"{':'.join(j['configs'])} {':'.join(j['arms'])}" + (f" {j['qos']}" if j.get('qos') else '') + '\n')
 
 
-def wall_clock(jobs, key='expected_h', slots=R.CONCURRENT_PER_QOS):
-    """Hours until the last job ends when each QOS runs at most `slots` jobs at once, started in file order."""
+def wall_clock(jobs, key='expected_h', slots=None):
+    """Hours until the last job of each device model ends, its `on` QOS in parallel (scripts/sbatch/aoraki_qos.conf,
+    CP-10d 0051), jobs started in file order."""
     return P.wall_clock(jobs, key, slots)
+
+
+def existing_pins():
+    """CP-10d 0051: {(dataset, setting_key, seed): model} from scripts/stage_d/sweep_pins.json, if it exists."""
+    if not os.path.exists(PINS):
+        return {}
+    return {(ds, key, int(seed)): g for ds, key, seed, g in json.load(open(PINS))['pins']}
+
+
+def pack_report(jobs, pk, out=print):
+    """CP-10d 0051: per (dataset, device model, runs per job): jobs, packed GPU-hours and the per-job peak (the sum of
+    the measured peaks of the job's arms; the max over the jobs)."""
+    by = defaultdict(lambda: [0, 0.0, 0.0, 0.0, False])
+    for j in jobs:
+        b = by[(j['dataset'], j['gpu'], len(j['runs']))]
+        peaks = [pk.get((j['dataset'], R.timing_arm(a))) for a in j['arms']]
+        b[0] += 1
+        b[1] += j['expected_h'] or 0.0
+        b[2] += j['limit_h'] or 0.0
+        if None in peaks:
+            b[4] = True
+        else:
+            b[3] = max(b[3], sum(peaks))
+    out(f'\npacked jobs (RTX6000: n x max peak <= {P.RTX_PACK_TOTAL_GB:g} GB, caps '
+        + ', '.join(f'{d} {c}' for d, c in sorted(P.RTX_PACK_CAP.items())) + '):')
+    out('| dataset | device | runs per job | jobs | packed expected GPU-h | packed reserved GPU-h | per-job peak GB (max) |')
+    out('|---|---|---|---|---|---|---|')
+    for (ds, g, n), (k, e, r, pkg, miss) in sorted(by.items()):
+        out(f'| {ds} | {g} | {n} | {k} | {e:.1f} | {r:.1f} | {pkg:.1f}{" (some unmeasured)" if miss else ""} |')
+
+
+def qos_report(jobs, name='', out=print):
+    """CP-10d 0051: the QOS of every model (slots) and how many jobs of the file each QOS gets."""
+    pools = P.qos_slots()
+    n = defaultdict(int)
+    for j in jobs:
+        n[(j['gpu'], j.get('qos'))] += 1
+    for m in sorted({j['gpu'] for j in jobs}):
+        out(f'  {name}QOS on {m} (round-robin by MaxJobsPU; {P.model_slots(m, pools)} concurrent): '
+            + ', '.join(f'{q} max {k}: {n[(m, q)]} jobs' for q, k in pools.get(m, [])))
 
 
 def overall_days(jobs):
@@ -157,10 +206,10 @@ def report(jobs, out=print):
         out(f'!! {capped} jobs need more than 2 x measured > 7 days: capped at 7 days (they may not finish)')
     we, wr = wall_clock(jobs, 'expected_h'), wall_clock(jobs, 'limit_h')
     for qos in sorted(we):
-        out(f'wall-clock, QOS {qos}, {R.CONCURRENT_PER_QOS} concurrent: expected {we[qos]:.1f} h '
+        out(f'wall-clock, {qos}: expected {we[qos]:.1f} h '
             f'({we[qos] / 24:.1f} days); if every job used its whole limit {wr[qos]:.1f} h ({wr[qos] / 24:.1f} days)')
     if we:
-        out(f'wall-clock overall (QOS in parallel): expected {max(we.values()):.1f} h '
+        out(f'wall-clock overall (device models and their QOS in parallel): expected {max(we.values()):.1f} h '
             f'({max(we.values()) / 24:.1f} days)' + (' (measured jobs only)' if any(j['expected_h'] is None
                                                                                    for j in jobs) else ''))
 
@@ -315,7 +364,7 @@ def part_report(name, jobs, out=print):
         out(f'  {name} {ds} on {g}: {n} jobs, {r} runs, expected {e:.1f} / reserved {l_:.1f} GPU-h')
     we = wall_clock(jobs)
     for qos in sorted(we):
-        out(f'  {name} wall-clock, QOS {qos}, {R.CONCURRENT_PER_QOS} concurrent: expected {we[qos]:.1f} h '
+        out(f'  {name} wall-clock, {qos}: expected {we[qos]:.1f} h '
             f'({we[qos] / 24:.1f} days)')
     out(f'  {name} wall-clock overall: expected {max(we.values()) if we else 0.0:.1f} h '
         f'({(max(we.values()) if we else 0.0) / 24:.1f} days)')
@@ -343,6 +392,8 @@ def sweep_safe(build_fn, jobs, winner, blocks, out=print):
                'pins': [[ds, key, seed, g] for (ds, key, seed), g in sorted(pins.items())],
                'safe_runs': [[c, k, config_hash(c)] for c, k in runs], 'next_job_id': len(safe)},
               open(PINS, 'w'), indent=1)
+    P.assign_qos(safe)
+    qos_report(safe, 'SAFE ', out)
     open(SAFE_OUT, 'w').write(''.join(line_of(i, j) for i, j in enumerate(safe)))
     out(f'wrote {SAFE_OUT} ({len(safe)} lines) and {PINS} ({len(pins)} group pins, {len(runs)} safe runs)')
     return safe, held
@@ -368,6 +419,8 @@ def sweep_held(build_fn, winner, out=print):
         out(f'  {len(new)} groups have no pin (new since --sweep-safe): placed by the planner, e.g. {new[:3]}')
     part_report('HELD', held, out)
     first = int(d['next_job_id'])
+    P.assign_qos(held)
+    qos_report(held, 'HELD ', out)
     open(HELD_OUT, 'w').write(''.join(line_of(first + i, j) for i, j in enumerate(held)))
     out(f'wrote {HELD_OUT} ({len(held)} lines, job ids from {first})')
     return held
@@ -424,9 +477,13 @@ def main(argv=None):
     meas = P.measurements(smoke, a.runs)
     blocks = ('P', 'S1', 'S2', 'S3') + (('S4',) if a.include_s4 else ()) + (('S5',) if a.include_s5 else ())
 
+    old_pins = existing_pins()   # CP-10d 0051: groups pinned by an earlier --sweep-safe keep their model
+
     def build_fn(exclude=(), keep=None, pins=None):
         return P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=blocks, exclude=exclude,
-                       keep=keep, pins=pins)
+                       keep=keep, pins={**old_pins, **(pins or {})} or None)
+    if old_pins:
+        print(f'{len(old_pins)} groups keep the device model pinned in {PINS}')
     jobs = build_fn()
     # CP-10d 0042: S4 is placed together with the other blocks (one build) when included, so its groups keep one model;
     # CP-10d 0044: the same for S5
@@ -436,6 +493,7 @@ def main(argv=None):
     s5_report([j for j in opt_all if j['blocks'] == ['S5']], a.include_s5)
     report(jobs)
     memory_report(jobs, pk, phases=P.peak_phases(smoke))
+    pack_report(jobs, pk)
     proxy_report(jobs)
     if not conversion_report(jobs, meas):
         print('!! some jobs use a time measured on the other device model, and no (setting, arm) was measured on both '
@@ -449,19 +507,27 @@ def main(argv=None):
         unmeasured_report(un, meas, smoke)
         return 4
     days = overall_days(jobs)
+    if a.sweep_safe:   # CP-10d 0051 (Yasmeen): the 14-day rule does not block the safe subset; it still holds for
+        # --sweep-held and the full submit
+        print(f'full plan: overall expected wall-clock {days:.1f} days '
+              f'({"<=" if days <= P.MAX_WALL_DAYS else ">"} {P.MAX_WALL_DAYS:g} days; the 14-day refusal applies to '
+              '--sweep-held and the full submit, not to --sweep-safe)')
+        if days > P.MAX_WALL_DAYS:
+            cut_report(build_fn, jobs)
+        sweep_safe(build_fn, jobs, rec['winner'], blocks)
+        return 0
     if days > P.MAX_WALL_DAYS:
         print(f'!! overall expected wall-clock {days:.1f} days > {P.MAX_WALL_DAYS:g} days: no submit file written')
         cut_report(build_fn, jobs)
         return 5
     print(f'overall expected wall-clock {days:.1f} days <= {P.MAX_WALL_DAYS:g} days')
-    if a.sweep_safe:
-        sweep_safe(build_fn, jobs, rec['winner'], blocks)
-        return 0
     if a.sweep_held:
         return 0 if sweep_held(build_fn, rec['winner']) is not None else 6
     for old in glob.glob(os.path.join(OUT_DIR, 'submit_wave_*.sh')) + [OUT]:
         if os.path.exists(old):
             os.remove(old)
+    P.assign_qos(jobs)
+    qos_report(jobs)
     files = files_for(jobs, a.max_submit)
     for path, text in files.items():
         open(path, 'w').write(text)

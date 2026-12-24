@@ -15,6 +15,10 @@ import smoke  # noqa: E402
 import make_configs as mc  # noqa: E402
 
 
+def smoke_fim_keys(ds):
+    return ('fim_prior_epoch', 'fim_every_iter') if ds in smoke.SMOKE_FIM else ()
+
+
 def test_wrappers_match_generator_and_load():
     assert smoke.write(check=True) == []
     from mmengine.config import Config
@@ -23,8 +27,11 @@ def test_wrappers_match_generator_and_load():
         real = Config.fromfile(os.path.join(REPO, 'config', 'experiments', 'stage_c', ds, setting, f'sc_{arm}.yaml'))
         assert c.round == smoke.SMOKE_ROUNDS
         for k in real.keys():
-            if k not in ('round', 'prism_eval_schedule', 'prism_eval_test_every', 'prism_eval_test_last'):
+            if k not in ('round', 'prism_eval_schedule', 'prism_eval_test_every', 'prism_eval_test_last') and \
+                    k not in smoke_fim_keys(ds):
                 assert c[k] == real[k], (ds, arm, k)
+        for k in smoke_fim_keys(ds):   # CP-10d 0051: LEDGAR's smoke runs one FIM pass (round 3)
+            assert (c.fim_prior_epoch, c.fim_every_iter) == (1, 2)
         assert (c.get('prism_eval_schedule') == 'sparse' and c.prism_eval_test_last == 1) == (ds in mc.LLM)
         assert 'stage_c_eval_limit' not in c or c.stage_c_eval_limit == real.get('stage_c_eval_limit')
 

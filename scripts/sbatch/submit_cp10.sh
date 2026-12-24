@@ -12,13 +12,16 @@
 # TIME defaults to 03:00:00 (scripts/analysis/plan_cp10_hours.py prints measured values).
 # Refuses when 0007c-or-later runs of the same (setting, seed) already exist under log/ on another device model.
 # Older (NOT PAIRED) runs are ignored by this check.
+# CP-10d 0051: QOS=<name> uses that QOS (must be `on` for GPU in scripts/sbatch/aoraki_qos.conf). Without it, the
+# QOS of each sbatch call is the round-robin of aoraki_qos.conf (in proportion to MaxJobsPU, 2:1 on RTX6000) at
+# index QOS_INDEX (default 0) + the call's number in this invocation; the nodes.conf QOS if the model has no `on` QOS.
 set -euo pipefail
 # CP-10d 0037: settings may also come as arguments, so that a submit file's lines all read
 #   bash scripts/sbatch/submit_cp10.sh GPU=L40S SETTING=k5 SEED=3 ARMS=a:b TIME=07:00:00 PACK=1 [--dry-run]
 ARGS_REST=()
 for x in "$@"; do
   case "$x" in
-    GPU=*|SETTING=*|SEED=*|ARMS=*|TIME=*|PACK=*|ARRAY=*|PER_ARM_GB=*) export "${x?}" ;;
+    GPU=*|SETTING=*|SEED=*|ARMS=*|TIME=*|PACK=*|ARRAY=*|PER_ARM_GB=*|QOS=*|QOS_INDEX=*) export "${x?}" ;;
     *) ARGS_REST+=("$x") ;;
   esac
 done
@@ -29,6 +32,12 @@ PACK="${PACK:-0}"
 PER_ARM_GB="${PER_ARM_GB:-18.5}"
 source "$(dirname "$0")/aoraki_gpus.sh"
 gpu_conf "$GPU" || exit 2
+if [ -n "${QOS:-}" ]; then qos_on "$GPU" "$QOS" || exit 2; fi
+NCALL=0
+pick_qos() {   # CP-10d 0051: sets Q for the next sbatch call
+  if [ -n "${QOS:-}" ]; then Q="$QOS"; else Q=$(qos_pick "$GPU" $(( ${QOS_INDEX:-0} + NCALL ))); Q="${Q:-$GPU_QOS}"; fi
+  NCALL=$(( NCALL + 1 ))
+}
 EXISTING=$(python scripts/analysis/gpu_of_group.py "$SETTING" "$SEED" log/ 2>/dev/null || true)
 if [ -n "$EXISTING" ]; then
   echo "existing 0007c+ runs of ($SETTING, seed $SEED) ran on: $(echo $EXISTING)"
@@ -47,13 +56,15 @@ if [ "$PACK" = "1" ]; then
   for ((s = 0; s < ${#A[@]}; s += MAXN)); do
     CHUNK=$(IFS=:; echo "${A[*]:s:MAXN}")
     n=$(awk -F: '{print NF}' <<< "$CHUNK")
-    run sbatch --partition="$GPU_PART" --qos="$GPU_QOS" ${GPU_PIN[@]+"${GPU_PIN[@]}"} --time="$TIME" \
+    pick_qos
+    run sbatch --partition="$GPU_PART" --qos="$Q" ${GPU_PIN[@]+"${GPU_PIN[@]}"} --time="$TIME" \
       --cpus-per-task=$(( 8 * n )) --mem=$(( 32 * n ))G \
       --export=ALL,SETTING="$SETTING",SEED="$SEED",GPU_TYPE="$GPU",ARMS="$CHUNK",PER_ARM_GB="$PER_ARM_GB" \
       scripts/sbatch/cp10_pack.sbatch
   done
 else
   ARRAY="${ARRAY:-0-$(( ${#A[@]} - 1 ))}"
-  run sbatch --partition="$GPU_PART" --qos="$GPU_QOS" ${GPU_PIN[@]+"${GPU_PIN[@]}"} --time="$TIME" --array="$ARRAY" \
+  pick_qos
+  run sbatch --partition="$GPU_PART" --qos="$Q" ${GPU_PIN[@]+"${GPU_PIN[@]}"} --time="$TIME" --array="$ARRAY" \
     --export=ALL,SETTING="$SETTING",SEED="$SEED",GPU_TYPE="$GPU",ARMS="$ARMS" scripts/sbatch/cp10_arms.sbatch
 fi

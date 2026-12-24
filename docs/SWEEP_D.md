@@ -99,7 +99,8 @@ lr x beta combination exist already (24 files), so wave 2 needs no new file.
 2. The B4 full-pool check (docs/PRISM_R.md, 2026-12-20) is unchanged. Its runs are not used by the sweep's
    decision (wave 2 runs on seeds 15-19 only).
 3. Wave 1, then `report`, then wave 2, then `report --final`.
-4. **Hold Stage D until step 3 ends.**
+4. **Hold the held part of Stage D until step 3 ends** (amendment 2026-12-23b below: the sweep-safe part, whose configs
+   no sweep outcome can change, may be submitted now; every Stage D analysis is blinded until the method's runs exist).
    - NOT ADOPTED or no change: Stage D goes ahead as frozen (patches up to 0045); this sweep is reported as a
      development result.
    - ADOPTED: one dated amendment of docs/STAGE_D.md, before any Stage D run, names the new method
@@ -156,3 +157,21 @@ had been seen; the amendment changes wave 2 and the decision rule only. The sect
    reserved. Expected hours need the logs on Aoraki and are not computed here.
 5. Code: scripts/analysis/sweep_d.py (WAVE2_SEEDS, ALPHA, paired_t, hours); tests/test_cp10d_0046.py
    (test_report_rules, test_hours). Nothing else changes.
+
+## Amendment 2026-12-23b (CP-10d 0051)
+
+Yasmeen, 2026-12-23, with no Stage D result and no sweep result seen. It changes the order item 4 only.
+
+1. **Sweep-safe part of Stage D may be submitted now.** `make_submit.py --sweep-safe` (CP-10d 0049) writes
+   scripts/stage_d/submit_safe.sh with only the Stage D runs whose resolved configs no sweep-D outcome can change, and
+   pins the device model of every (dataset, setting, seed) group in scripts/stage_d/sweep_pins.json. Held, and
+   submitted only after the sweep decision (`--sweep-held`): every run of the method arm (`fedhera_prismagg_m2`), all
+   of S5, every FedHera-family arm on CIFAR-100, and any FedHera-D arm. `--sweep-held` refuses if a safe run's config
+   changed since.
+2. **Why this cannot leak a result into the decision:** CP-10d 0050 blinds `stats.py` (and `significance.py
+   --stage-d`): until every planned run of the method is complete, it prints only counts of complete runs per arm, no
+   metric of any arm, S4 and the descriptive endpoints included. The method's runs are in the held part, so no Stage D
+   metric can be shown before the sweep decision is made and the held part has run.
+3. **Unchanged:** the decision rule, seeds and waves of this sweep; the ADOPTED / NOT ADOPTED consequences in item 4;
+   docs/STAGE_D.md and its frozen hash. The 14-day wall-clock refusal of make_submit applies to `--sweep-held` and the
+   full submit, not to the safe subset (CP-10d 0051).

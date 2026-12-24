@@ -5,3 +5,5 @@ rankhet_mode: flora
 rankhet_ranks: [1, 4, 16]
 rankhet_weighting: samples
 weighting: uniform
+# CP-10d 0052: each batch of 128 in chunks of 32 rows, one optimizer step (STAGE_D amendment 2026-12-24b)
+train_micro_batch: 32

@@ -12,6 +12,7 @@ Score of a run: the mean validation accuracy of its last 10 rounds (select_cp10.
 val_stats.n_classes_pred == 1. Setting main (CIFAR-100, pat-10, RoC 6:3:1, layer budgets 6/9/12, 100 rounds).
 """
 import argparse
+from collections import defaultdict
 import sys
 from pathlib import Path
 
@@ -334,6 +335,7 @@ def submit_lines(runs, arms, seeds):
     from cp10_runs import is_paired
     from gpu_of_group import models
     lines, notes, alt = [], [], 0
+    qidx = defaultdict(int)   # CP-10d 0051
     for k in seeds:
         need = []
         for a in arms:
@@ -351,8 +353,10 @@ def submit_lines(runs, arms, seeds):
             alt += 1
             notes.append(f'seed {k}: no existing runs, device model {gpu} (alternating)')
         for i in range(0, len(need), 2):   # PACK=1 holds at most 2 arms per job (aoraki_gpu_nodes.conf MAX_PACK)
+            # CP-10d 0051: QOS_INDEX = the job's index among this file's jobs on its model (QOS round-robin)
             lines.append(f'bash scripts/sbatch/submit_cp10.sh GPU={gpu} SETTING={SETTING} SEED={k} '
-                         f'ARMS={":".join(need[i:i + 2])} TIME={TIME} PACK=1')
+                         f'ARMS={":".join(need[i:i + 2])} TIME={TIME} PACK=1 QOS_INDEX={qidx[gpu]}')
+            qidx[gpu] += 1
     return lines, notes
 
 

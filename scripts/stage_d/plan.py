@@ -44,6 +44,16 @@ CP-10d 0042 (docs/STAGE_D.md, amendment 2026-12-23, compute budget, no results s
   * proxy (allow_proxy, make_submit's default): an arm without a measurement on its own setting uses the same arm's
     main-setting measurement x (clients per round of the job's config / of the main config); the job's own rounds
     multiply it as for every job. Flagged 'proxy: main (<GPU>) x<f> clients/round'; make_submit.py lists them.
+
+CP-10d 0051 (docs/STAGE_D.md, amendment 2026-12-24, capacity, no results seen; Yasmeen's capacity check: L40S 9 GPUs
+all in use, RTX6000 32 GPUs with 25 in use by others):
+  * RTX6000 first (RTX_FIRST): every (dataset, setting, seed) group runs on the RTX PRO 6000, except groups pinned by
+    scripts/stage_d/sweep_pins.json (kept unchanged); one model per group as before.
+  * packing on the RTX PRO 6000 by measured peak (pack_chunks): in arm order, a run joins the job while the job holds
+    fewer than the cap (3 on CIFAR-100 / DomainNet-121, 2 on LEDGAR / NI / Dolly-15k) and the sum of the measured
+    peaks stays <= 85 GB; an arm with no measured peak runs alone (replaces LEDGAR 1 per GPU and NI / Dolly 1 per job);
+  * wall-clock: jobs of a model start in file order on the planned concurrency of aoraki_plan_slots.conf (RTX6000 8,
+    L40S 3, conservative); submission spreads RTX6000 jobs 2 : 1 over the two QOS of aoraki_qos.conf.
 """
 import argparse
 import glob
@@ -65,6 +75,7 @@ CONTEXT_GB = 1.0               # per GPU: CUDA context / driver, not counted in 
 PIN_GPU = {}                      # CP-10d 0042 (amendment 2026-12-23): devices by measured memory (was LEDGAR -> RTX6000)
 PIN_PACK = {'ledgar': 1}          # CP-10d 0041 (docs/STAGE_D.md amendment 2026-12-22): LEDGAR one run per GPU
 REMEASURE_FOR_L40S = ('natural_instruction',)   # CP-10d 0042 (Yasmeen): NI on the L40S only after a 0042 measurement
+RTX_FIRST = True                  # CP-10d 0051 (Yasmeen, 2026-12-24): L40S 9 GPUs, all busy: new groups on RTX6000
 MAX_WALL_DAYS = 14.0              # CP-10d 0042 (Yasmeen): make_submit refuses above 14 days expected wall-clock
 
 
@@ -137,14 +148,28 @@ def peak_phases(smoke_files=()):
     return out
 
 
+RTX_PACK_CAP = {'cifar100': 3, 'domainnet121': 3, 'ledgar': 2, 'natural_instruction': 2, 'dolly15k': 2}
+RTX_PACK_TOTAL_GB = 85.0   # CP-10d 0051 (Yasmeen, 2026-12-24): runs per RTX6000 job: n x max measured peak <= 85 GB
+
+
 def pack_for(ds, arms, model, pk, pack_conf, mem):
-    """(runs per job, note) for the arms of one group on `model` (module doc)."""
+    """(runs per job, note) for the arms of one group on `model` (module doc).
+    CP-10d 0051 (docs/STAGE_D.md amendment 2026-12-24): on the RTX PRO 6000, n = min(RTX_PACK_CAP[ds], floor(85 GB /
+    max measured peak of the group's arms)) (CIFAR-100 / DomainNet up to 3, LEDGAR / NI / Dolly up to 2; the LEDGAR 1
+    per GPU and NI / Dolly 1 per job rules are replaced); an arm without a measured peak runs alone. On the L40S as
+    before (1.3 x peak, MAX_PACK)."""
+    arms = [R.timing_arm(a) for a in arms]   # CP-10d 0042 / 0044: S4 and S5 arms use their timing arm's peak
+    got = [pk[(ds, a)] for a in arms if (ds, a) in pk]
+    if model == 'RTX6000' and ds in RTX_PACK_CAP:
+        if len(got) < len(arms):
+            return 1, 'memory unmeasured: 1 per job'
+        n = max(1, min(RTX_PACK_CAP[ds], int(RTX_PACK_TOTAL_GB // max(got))))
+        return n, f'peak {max(got):.1f} GB -> {n} per job (<= {RTX_PACK_TOTAL_GB:g} GB, cap {RTX_PACK_CAP[ds]})'
     if ds in R.mc.LLM:
         return R.PACK_LLM, 'LLM: 1 per job'
     if ds in PIN_PACK:
         return PIN_PACK[ds], f'{ds}: {PIN_PACK[ds]} per job (amendment 2026-12-22)'
-    arms = [R.timing_arm(a) for a in arms]   # CP-10d 0042 / 0044: S4 and S5 arms use their timing arm's peak
-    need = [PACK_MEM_FACTOR * pk[(ds, a)] for a in arms if (ds, a) in pk]
+    need = [PACK_MEM_FACTOR * g for g in got]
     if len(need) < len(arms):
         return 1, 'memory unmeasured: 1 per job'
     usable = mem[model] - CONTEXT_GB
@@ -286,32 +311,138 @@ def qos_of():
     return out
 
 
-def wall_clock(jobs, key='expected_h', slots=None):
-    """Hours until the last job ends when each QOS runs at most `slots` jobs at once, started in file order."""
+QOS_CONF = os.path.join(R.REPO, 'scripts', 'sbatch', 'aoraki_qos.conf')
+
+
+def qos_slots(path=None):
+    """CP-10d 0051: {model: [(qos, max_jobs), ...]} in fill order, `on` lines of scripts/sbatch/aoraki_qos.conf only.
+    A model with no `on` line falls back to its aoraki_gpu_nodes.conf QOS with R.CONCURRENT_PER_QOS slots."""
+    out = defaultdict(list)
+    path = path or os.environ.get('AORAKI_QOS_CONF') or QOS_CONF
+    if os.path.exists(path):
+        for line in open(path):
+            f = line.split()
+            if not f or line.lstrip().startswith('#'):
+                continue
+            if len(f) != 4 or f[3] not in ('on', 'off') or not f[2].isdigit():
+                raise ValueError(f'{path}: bad line {line.strip()!r} (MODEL QOS MAX_JOBS on|off)')
+            if f[3] == 'on' and int(f[2]) > 0:
+                out[f[0]].append((f[1], int(f[2])))
+    for m, q in qos_of().items():
+        if m not in out:
+            out[m] = [(q, R.CONCURRENT_PER_QOS)]
+    return dict(out)
+
+
+def pool_label(model, pools=None, slots=None):
+    pools = pools or qos_slots()
+    n = slots or plan_slots().get(model) or model_slots(model, pools)
+    return f"{model} ({n} concurrent planned; QOS {' + '.join(f'{q} {k}' for q, k in pools.get(model, []))})"
+
+
+def qos_cycle(pool, k):
+    """CP-10d 0051 (Yasmeen): the QOS of the k-th job (0-based) of one device model in a submit file: smooth
+    weighted round-robin over the model's `on` QOS, weights = MaxJobsPU (8 : 4 gives u, a, u, u, a, u, ...: 2 : 1 in
+    every 3 jobs). scripts/sbatch/aoraki_gpus.sh qos_pick computes the same sequence."""
+    cw = [0] * len(pool)
+    tot = sum(n for _, n in pool)
+    pick = 0
+    for _ in range(k + 1):
+        cw = [c + n for c, (_, n) in zip(cw, pool)]
+        pick = max(range(len(pool)), key=lambda x: (cw[x], -x))
+        cw[pick] -= tot
+    return pool[pick][0]
+
+
+PLAN_SLOTS_CONF = os.path.join(R.REPO, 'scripts', 'sbatch', 'aoraki_plan_slots.conf')
+
+
+def plan_slots(path=None):
+    """CP-10d 0051: {model: concurrent jobs assumed by the wall-clock} (aoraki_plan_slots.conf); a model not listed:
+    the sum of its `on` QOS limits."""
+    out = {}
+    path = path or os.environ.get('AORAKI_PLAN_SLOTS_CONF') or PLAN_SLOTS_CONF
+    if os.path.exists(path):
+        for line in open(path):
+            f = line.split()
+            if not f or line.lstrip().startswith('#'):
+                continue
+            if len(f) != 2 or not f[1].isdigit() or int(f[1]) < 1:
+                raise ValueError(f'{path}: bad line {line.strip()!r} (MODEL SLOTS)')
+            out[f[0]] = int(f[1])
+    return out
+
+
+def schedule(jobs, key='expected_h', slots=None, pools=None):
+    """CP-10d 0051: each job's QOS is the 2:1 (MaxJobsPU-weighted) round-robin over its device model's `on` QOS, in
+    file order (qos_cycle). Timing: the jobs of a model start in file order on plan_slots()[model] concurrent slots
+    (RTX6000 8, L40S 3: the conservative planning assumption, whatever the QOS limits). Returns ({model: hours until
+    its last job ends}, [qos of each job]). slots=N: N slots per model. Unmeasured jobs get a QOS, take no time."""
     import heapq
-    slots = slots or R.CONCURRENT_PER_QOS
-    q = qos_of()
-    per = defaultdict(list)
+    pools = pools or qos_slots()
+    ps = plan_slots()
+    heaps, count, end, qos = {}, defaultdict(int), defaultdict(float), []
     for j in jobs:
-        if j[key] is not None:          # unmeasured jobs have no hours (make_submit refuses them anyway)
-            per[q.get(j['gpu'], j['gpu'])].append(j[key])
-    res = {}
-    for qos, durs in per.items():
-        h = [0.0] * slots
-        end = 0.0
-        for d in durs:
-            t = heapq.heappop(h)
-            heapq.heappush(h, t + d)
-            end = max(end, t + d)
-        res[qos] = end
-    return res
+        m = j['gpu']
+        pl = pools.get(m) or [(m, R.CONCURRENT_PER_QOS)]
+        qos.append(qos_cycle(pl, count[m]))
+        count[m] += 1
+        if m not in heaps:
+            heaps[m] = [0.0] * (slots or ps.get(m) or model_slots(m, pools))
+        t = heapq.heappop(heaps[m])
+        d = j[key] or 0.0
+        heapq.heappush(heaps[m], t + d)
+        if j[key] is not None:
+            end[m] = max(end[m], t + d)
+    return dict(end), qos
+
+
+def wall_clock(jobs, key='expected_h', slots=None, pools=None):
+    """Hours until the last job of each device model ends (keys: pool_label, e.g. 'RTX6000 (8 concurrent planned; QOS
+    rtx6000_unlimited 8 + rtx6000_advanced 4)'), the models in parallel, jobs started in file order (CP-10d 0051)."""
+    pools = pools or qos_slots()
+    end, _ = schedule([j for j in jobs if j[key] is not None], key, slots, pools)
+    return {pool_label(m, pools, slots): h for m, h in end.items()}
+
+
+def assign_qos(jobs, key='expected_h'):
+    """CP-10d 0051: set j['qos'] for every job of a submit file (in its order), by schedule()."""
+    _, qos = schedule(jobs, key)
+    for j, q in zip(jobs, qos):
+        j['qos'] = q
+    return jobs
+
+
+def model_slots(model, pools=None):
+    return sum(n for _, n in (pools or qos_slots()).get(model, [])) or R.CONCURRENT_PER_QOS
+
+
+def pack_chunks(ds, members, model, pk, n):
+    """CP-10d 0051: the jobs of a group. On the RTX PRO 6000 (datasets of RTX_PACK_CAP): in arm order, a run joins the
+    current job while the job has fewer than the cap and the sum of the measured peaks stays <= RTX_PACK_TOTAL_GB; an
+    arm with no measured peak runs alone. Elsewhere: consecutive chunks of n (pack_for)."""
+    if not (model == 'RTX6000' and ds in RTX_PACK_CAP):
+        return [members[i:i + n] for i in range(0, len(members), n)]
+    out, cur, tot = [], [], 0.0
+    for j in members:
+        g = pk.get((ds, R.timing_arm(j['arm'])))
+        if g is None:
+            out += [cur] if cur else []
+            out.append([j])
+            cur, tot = [], 0.0
+            continue
+        if cur and (len(cur) >= RTX_PACK_CAP[ds] or tot + g > RTX_PACK_TOTAL_GB):
+            out.append(cur)
+            cur, tot = [], 0.0
+        cur.append(j)
+        tot += g
+    return out + ([cur] if cur else [])
 
 
 def _group_jobs(ds, key, seed, members, model, meas, allow_proxy, floor_unmeasured, pk, pack, mem, ratio, pinned):
     n, pack_note = pack_for(ds, [j['arm'] for j in members], model, pk, pack, mem)
     out = []
-    for i in range(0, len(members), n):
-        chunk = members[i:i + n]
+    for chunk in pack_chunks(ds, members, model, pk, n):
         rnds = max(R.rounds(j['config']) for j in chunk)
         secs, srcs = [], []
         for j in chunk:
@@ -334,19 +465,20 @@ def _group_jobs(ds, key, seed, members, model, meas, allow_proxy, floor_unmeasur
 
 def balance(options, max_moves=2000):
     """CP-10d 0042: options {unit: {model: [jobs]}} (one model = fixed). Returns {unit: model} minimising the overall
-    expected wall-clock (max over QOS of wall_clock of order_cheapest(all jobs)): largest units first onto the model
-    whose QOS load (expected hours / slots) ends lower, then single-unit moves while the simulated wall-clock drops."""
-    q = qos_of()
+    expected wall-clock (max over models of wall_clock of order_cheapest(all jobs)): largest units first onto the
+    model whose load (expected hours / the model's slots summed over its `on` QOS, CP-10d 0051) ends lower, then
+    single-unit moves while the simulated wall-clock drops."""
+    pools = qos_slots()
 
     def tot(js):
         return sum(j['expected_h'] or 0.0 for j in js)
     assign, load = {}, defaultdict(float)
     for u in sorted(options, key=lambda u: (-max(tot(v) for v in options[u].values()), u)):
-        best = min(options[u], key=lambda m: (max([load[q.get(x, x)] for x in options[u]] +
-                                                   [load[q.get(m, m)] + tot(options[u][m]) / R.CONCURRENT_PER_QOS]),
-                                              load[q.get(m, m)], m))
+        best = min(options[u], key=lambda m: (max([load[x] for x in options[u]] +
+                                                   [load[m] + tot(options[u][m]) / (plan_slots().get(m) or model_slots(m, pools))]),
+                                              load[m], m))
         assign[u] = best
-        load[q.get(best, best)] += tot(options[u][best]) / R.CONCURRENT_PER_QOS
+        load[best] += tot(options[u][best]) / (plan_slots().get(best) or model_slots(best, pools))
 
     def wall(a):
         w = wall_clock(order_cheapest([j for u, m in a.items() for j in options[u][m]]))
@@ -400,6 +532,8 @@ def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor
         ds = u[0]
         arms = sorted({j['arm'] for g in gs for j in groups[g]})
         models = [PIN_GPU[ds]] if ds in PIN_GPU else (GPUS if fits_l40s(ds, arms, pk, mem) else ['RTX6000'])
+        if RTX_FIRST:   # CP-10d 0051: every group not pinned runs on the RTX PRO 6000
+            models = ['RTX6000']
         if pins and tuple(u) in pins:
             models = [pins[tuple(u)]]
         options[u] = {m: [x for g in sorted(gs) for x in _group_jobs(

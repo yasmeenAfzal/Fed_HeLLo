@@ -87,6 +87,7 @@ def _meas(blocks):
 
 
 def test_split_pins_and_held_submit(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, 'RTX_FIRST', False)   # CP-10d 0051: both models placed, so the pins are exercised
     blocks = ('P', 'S1', 'S2', 'S3', 'S5')
     meas = _meas(blocks)
     pk = {(j['dataset'], j['arm']): 6.0 for j in R.jobs(WINNER, check=False, blocks=blocks)}

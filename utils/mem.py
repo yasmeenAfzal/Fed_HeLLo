@@ -181,6 +181,35 @@ class PhaseMem(object):
         finally:
             self.end(name)
 
+    @contextlib.contextmanager
+    def isolated(self, name):
+        """CP-10d 0052: a block whose memory is recorded under its own name only (run_max[name]), NOT in the open
+        phases nor in the run's overall peak (STAGE_C_PEAK_MEM peak_gb, which sizes the Stage D packing): the smoke's
+        unchunked comparison pass of the LLM evaluation, which Stage D runs never execute. Caches are freed and the
+        peak counters reset on both sides, so neither the enclosing phase nor what follows sees its memory."""
+        if self.row is None:
+            self.start_round()
+        self._fold()
+        saved_open, saved_overall = list(self.open), dict(self.overall)
+        free_between_phases()
+        self._reset()
+        self.open = [name]
+        self.row['phases'].setdefault(name, {'peak_alloc_gb': 0.0, 'peak_reserved_gb': 0.0})
+        try:
+            yield
+        finally:
+            self._fold()
+            ph = self.row['phases'].pop(name, None)
+            if ph is not None:
+                m = self.run_max.setdefault(name, {'peak_alloc_gb': 0.0, 'peak_reserved_gb': 0.0})
+                for k in m:
+                    m[k] = max(m[k], ph[k])
+                self.row.setdefault('isolated', {})[name] = ph
+            self.overall = saved_overall
+            self.open = saved_open
+            free_between_phases()
+            self._reset()
+
     def client(self):
         if self.row is None:
             self.start_round()

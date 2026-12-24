@@ -115,6 +115,15 @@ def greedy_generate(model, enc, pad_token_id, max_new_tokens=GEN_MAX_NEW_TOKENS)
     return cut_at_eos(out[:, start:].tolist(), set(eos))
 
 
+def _free_cache():
+    """CP-10d 0052: return the caching allocator's unused blocks after each evaluation batch. Generation grows the KV
+    cache one token at a time (a new, slightly larger block per step and layer in transformers 4.31), so the blocks
+    of finished steps stay reserved and fragmented: peak reserved can be several times peak allocated. Freeing them
+    between batches bounds the reserved memory by one batch's. No computation changes."""
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
+
+
 def _micro(batch, mb):
     """Split a dict of (rows x ...) tensors into consecutive row chunks of at most mb rows (None: one chunk). The
     padding is the original batch's: every chunk keeps all columns."""
@@ -146,6 +155,7 @@ def _llm_pass(model, acc, dev, tok, prompts, references, dataset, args, gb, mb):
                 preds += tok.batch_decode(rows, skip_special_tokens=True)
                 refs += references[i:i + gb]
                 del enc
+                _free_cache()   # CP-10d 0052: the KV cache of this batch goes back to the device
     finally:
         tok.truncation_side = side
     # the authors' teacher-forced metric
@@ -164,6 +174,7 @@ def _llm_pass(model, acc, dev, tok, prompts, references, dataset, args, gb, mb):
             tf.append(rouge_l_mean(tok.batch_decode(pr, skip_special_tokens=True),
                                    tok.batch_decode(lab, skip_special_tokens=True)))
             del batch
+            _free_cache()
     return preds, refs, tf
 
 
@@ -198,7 +209,9 @@ def _llm_eval(model, dataset, args, t):
             n = len(prompts) if cmp_n is True else max(gb, (min(int(cmp_n), len(prompts)) // gb) * gb)
             n = min(n, len(prompts))
             sub = dataset.select(range(n)) if n < len(prompts) else dataset
-            p0, _, tf0 = _llm_pass(model, acc, dev, tok, prompts[:n], references[:n], sub, args, gb, None)
+            from utils.mem import TRACK as _T
+            with _T.isolated('eval_compare'):   # CP-10d 0052: not part of a Stage D run's evaluation peak
+                p0, _, tf0 = _llm_pass(model, acc, dev, tok, prompts[:n], references[:n], sub, args, gb, None)
             nb = len(tf0)
             extra['eval_compare'] = {
                 'micro': mb, 'batch': gb, 'n_prompts': n, 'texts_equal': p0 == preds[:n],

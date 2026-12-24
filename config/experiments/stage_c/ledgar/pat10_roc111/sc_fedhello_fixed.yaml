@@ -4,3 +4,5 @@ prism_alloc: fedhello
 prism_agg: eq3
 prism_kalman: false
 weighting: uniform
+# CP-10d 0052: each batch of 128 in chunks of 32 rows, one optimizer step (STAGE_D amendment 2026-12-24b)
+train_micro_batch: 32

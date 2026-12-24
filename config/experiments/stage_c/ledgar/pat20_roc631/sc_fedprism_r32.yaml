@@ -7,3 +7,5 @@ prism_stage2: s2
 weighting: uniform
 prism_lora_r: 32
 prism_lora_alpha: 32
+# CP-10d 0052: each batch of 128 in chunks of 32 rows, one optimizer step (STAGE_D amendment 2026-12-24b)
+train_micro_batch: 32

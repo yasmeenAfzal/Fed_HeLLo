@@ -355,8 +355,12 @@ def test_peak_line_and_parse():
         assert 'STAGE_C_PEAK_MEM' not in p.stdout       # no CUDA, no line (never a failure)
 
 
-def test_pack_from_measured_peak_and_pins():
+def test_pack_from_measured_peak_and_pins(monkeypatch):
     import plan as P
+    # the pre-0051 rules (L40S placement, packing by 1.3 x peak, LEDGAR 1 per GPU), still the code path when the
+    # CP-10d 0051 RTX-first rules are off; amendment 2026-12-24 replaced them (tests/test_cp10d_0051.py)
+    monkeypatch.setattr(P, 'RTX_FIRST', False)
+    monkeypatch.setattr(P, 'RTX_PACK_CAP', {})
     mem = P.gpu_mem_gb()
     pack = P.max_pack()
     assert mem['L40S'] == pytest.approx(46068 / 1024) and mem['RTX6000'] == pytest.approx(97887 / 1024)
@@ -519,8 +523,12 @@ def test_llm_engine_tests_amended_rounds(tmp_path):
     assert [e['round'] for e in ev if e.get('test_acc') is not None] == [4, 9, 14] + list(range(15, 25))
 
 
-def test_ledgar_one_per_gpu_on_rtx():
+def test_ledgar_one_per_gpu_on_rtx(monkeypatch):
     import plan as P
+    # the pre-0051 rules (L40S placement, packing by 1.3 x peak, LEDGAR 1 per GPU), still the code path when the
+    # CP-10d 0051 RTX-first rules are off; amendment 2026-12-24 replaced them (tests/test_cp10d_0051.py)
+    monkeypatch.setattr(P, 'RTX_FIRST', False)
+    monkeypatch.setattr(P, 'RTX_PACK_CAP', {})
     pk, pack, mem = {('ledgar', 'a'): 5.0, ('ledgar', 'b'): 5.0}, P.max_pack(), P.gpu_mem_gb()
     assert P.pack_for('ledgar', ['a', 'b'], 'RTX6000', pk, pack, mem)[0] == 1
     jobs = P.build('fedprism', {}, pk=pk)
@@ -528,8 +536,12 @@ def test_ledgar_one_per_gpu_on_rtx():
     assert led and all(j['gpu'] == 'RTX6000' and len(j['runs']) == 1 for j in led)
 
 
-def test_times_converted_between_gpu_models():
+def test_times_converted_between_gpu_models(monkeypatch):
     import plan as P
+    # the pre-0051 rules (L40S placement, packing by 1.3 x peak, LEDGAR 1 per GPU), still the code path when the
+    # CP-10d 0051 RTX-first rules are off; amendment 2026-12-24 replaced them (tests/test_cp10d_0051.py)
+    monkeypatch.setattr(P, 'RTX_FIRST', False)
+    monkeypatch.setattr(P, 'RTX_PACK_CAP', {})
     meas = {('cifar100/x', 'a', 'L40S'): (130.0, 's'), ('cifar100/x', 'a', 'RTX6000'): (100.0, 's'),
             ('confirm_main', 'b', 'L40S'): (60.0, 'r'), ('confirm_main', 'b', 'RTX6000'): (40.0, 'r'),
             ('confirm_k5', 'c', 'L40S'): (14.0, 'r'), ('confirm_k5', 'c', 'RTX6000'): (10.0, 'r'),

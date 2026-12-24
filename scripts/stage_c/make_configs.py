@@ -272,6 +272,13 @@ def s5_arm(ds, arm):
             + ''.join(f'{k}: {_yaml_value(v)}\n' for k, v in flags.items()))
 
 
+# CP-10d 0052 (docs/STAGE_D.md, amendment 2026-12-24b): LEDGAR training in chunks of 32 rows of each batch of 128
+# (utils/micro_batch.py: same update within fp tolerance, full-batch dropout masks), every arm of this repository's
+# engines; the *_original arms run the unmodified original engine (full batch) and get no key.
+TRAIN_MICRO = {'ledgar': "# CP-10d 0052: each batch of 128 in chunks of 32 rows, one optimizer step (STAGE_D amendment "
+                         "2026-12-24b)\ntrain_micro_batch: 32\n"}
+
+
 def tree():
     files = {}
     for ds in S4_DATASETS:
@@ -287,6 +294,8 @@ def tree():
                 sd = os.path.join(ds, f'{split}_{roc}')
                 files[os.path.join(sd, 'setting.yaml')] = setting_yaml(ds, split, roc)
                 for arm, body in arms(ds).items():
+                    if ds in TRAIN_MICRO and not arm.endswith('_original'):
+                        body += TRAIN_MICRO[ds]
                     files[os.path.join(sd, f'sc_{arm}.yaml')] = "_base_ : ['./setting.yaml']\n" + body
     return files
 

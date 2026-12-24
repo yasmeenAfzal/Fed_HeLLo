@@ -330,9 +330,9 @@ def test_make_submit(tmp_path):
     lines = (out / 'submit_all.sh').read_text().splitlines()
     assert len(lines) == len(jobs) and all(x.startswith('bash scripts/stage_d/submit_job.sh ') for x in lines)
     assert f'jobs: {len(jobs)} ' in p.stdout
-    assert 'L40S:' in p.stdout and 'RTX6000:' in p.stdout and '| TOTAL |' in p.stdout       # GPU-h per model, dataset
-    assert 'wall-clock, QOS gpu_advanced, 8 concurrent: expected' in p.stdout
-    assert 'wall-clock, QOS rtx6000_unlimited, 8 concurrent: expected' in p.stdout
+    assert 'RTX6000:' in p.stdout and '| TOTAL |' in p.stdout       # GPU-h per model, dataset
+    assert 'packed jobs (RTX6000: n x max peak <= 85 GB' in p.stdout                      # CP-10d 0051
+    assert 'wall-clock, RTX6000 (8 concurrent planned; QOS rtx6000_unlimited 8 + rtx6000_advanced 4): expected' in p.stdout
     assert 'proxy: main' in p.stdout            # S3 and non-main settings use the main-setting smoke, flagged
     tot, order = defaultdict(float), []
     for x, j in zip(lines, jobs):
@@ -345,9 +345,8 @@ def test_make_submit(tmp_path):
             order.append(j['dataset'])
     assert len(order) == len(set(order)) == 5                       # one block of lines per dataset
     assert [tot[d] for d in order] == sorted(tot[d] for d in order)  # cheapest datasets first
-    # CP-10d 0042: by memory (LEDGAR's 50 GB x 1.3 does not fit the L40S), balanced, one model per group
-    assert {x.split()[2] for x, j in zip(lines, jobs) if j['dataset'] == 'ledgar'} == {'RTX6000'}
-    assert {x.split()[2] for x in lines} == {'L40S', 'RTX6000'}
+    # CP-10d 0051 (amendment 2026-12-24): every group not pinned on the RTX PRO 6000, one model per group
+    assert {x.split()[2] for x in lines} == {'RTX6000'}
     grp = defaultdict(set)
     for x, j in zip(lines, jobs):
         grp[(j['dataset'], j['setting_key'], j['seed'])].add(x.split()[2])
@@ -355,8 +354,7 @@ def test_make_submit(tmp_path):
     w = MS.wall_clock(jobs)
     assert 'overall expected wall-clock' in p.stdout and '| block | device |' in p.stdout
     assert 'proxy times (main-setting measurement x clients/round' in p.stdout
-    allrtx = [dict(j, gpu='RTX6000') for j in jobs]
-    assert max(w.values()) <= max(MS.wall_clock(allrtx).values())
+    assert list(w) == ['RTX6000 (8 concurrent planned; QOS rtx6000_unlimited 8 + rtx6000_advanced 4)']
     assert 'memory packing (1.3 x measured peak' in p.stdout
     # waves under a per-user submit limit: same lines, same order, old files replaced
     p = run('--smoke', smoke, '--max-submit', '100')

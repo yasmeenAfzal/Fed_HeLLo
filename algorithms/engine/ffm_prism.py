@@ -211,6 +211,17 @@ def substring_frozen(name, no_weight_lora):
     return any(str(nd) in name for nd in no_weight_lora)
 
 
+def train_micro_of(args):
+    """CP-10d 0052: the train_micro_batch config value (0 / None = off); refused unless the task is text
+    classification (row-mean loss: the chunked gradient is the full-batch gradient only for that)."""
+    m = int(getattr(args, 'train_micro_batch', 0) or 0)
+    if m < 0:
+        raise ValueError('train_micro_batch must be >= 0')
+    if m and (getattr(args, 'data_type', None) != 'text' or getattr(args, 'dataset', None) != 'ledgar'):
+        raise ValueError('train_micro_batch is for LEDGAR (sequence classification, row-mean loss) only')
+    return m
+
+
 class LocalUpdateExactFreeze(LocalUpdate):
     """`--fix_freeze_match` (CP-0 4.7): identical to LocalUpdate.lora_tuning except that a parameter goes to
     the lr = 0 group when its EXACT layer index (`.layer.<j>.`) is excluded, instead of any substring match.
@@ -219,7 +230,10 @@ class LocalUpdateExactFreeze(LocalUpdate):
     it only reads the weights.
     grad_hook (CP-10d 0016, FedPRISM-D / SCAFFOLD): if set, called as grad_hook(model, accelerator) after each
     backward and before optimizer.step(); it edits the gradients of the trained LoRA layers. None (default): the
-    loop is unchanged."""
+    loop is unchanged.
+    train_micro_batch (CP-10d 0052, config key, default 0 = off): each batch's forward / backward runs in chunks of at
+    most that many rows with full-batch dropout masks (utils/micro_batch.py); one optimizer step per batch as before.
+    Text classification (LEDGAR) only."""
     epoch_hook = None
     grad_hook = None
 
@@ -244,6 +258,9 @@ class LocalUpdateExactFreeze(LocalUpdate):
             {'params': [p for n, p in model.named_parameters() if frozen(n)], 'lr': 0.0},
         ], lr=args.local_lr)
         model, optimizer, train_dataloader = accelerator.prepare(model, optimizer, ldr_train)
+        micro = train_micro_of(args)
+        if micro:
+            from utils.micro_batch import micro_backward
         total_loss = []
         for t_au in range(self.args.tau):
             with accelerator.accumulate(model):
@@ -251,8 +268,11 @@ class LocalUpdateExactFreeze(LocalUpdate):
                                         desc=f'Local Training Client {client_index} Tau: {t_au}',
                                         disable=(not accelerator.is_local_main_process)):
                     optimizer.zero_grad()
-                    loss = model(**batch).loss
-                    accelerator.backward(loss)
+                    if micro:   # CP-10d 0052 (docs/STAGE_D.md amendment 2026-12-24b): same update, chunks of rows
+                        loss = micro_backward(model, batch, micro, accelerator.backward)
+                    else:
+                        loss = model(**batch).loss
+                        accelerator.backward(loss)
                     if self.grad_hook is not None:
                         self.grad_hook(model, accelerator)
                     optimizer.step()
