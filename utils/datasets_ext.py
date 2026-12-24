@@ -246,8 +246,11 @@ def _partition(args, labels, domains=None):
     return {i: set(int(x) for x in v) for i, v in enumerate(idx)}
 
 
-def _domainnet(args):
-    """As the authors' domainnet121 branch (ViT transforms with (h, w) resize; 121 classes)."""
+def _domainnet(args, n_holdout=0):
+    """As the authors' domainnet121 branch (ViT transforms with (h, w) resize; 121 classes).
+    CP-10d 0052 (step L, docs/SWEEP_D.md): n_holdout > 0 removes a fixed, class-stratified validation hold-out from the
+    training set first (ffm_prism.holdout_indices: n_holdout / 121 images per class, the validation generator), and
+    returns it as a 5th value with the test transform. The proxy draw and the partition then run on the rest."""
     from torchvision.transforms import Compose, Normalize, RandomHorizontalFlip, RandomResizedCrop, Resize, ToTensor
     from transformers import AutoImageProcessor
     ds = hub_load(HUB['domainnet121'], keep_in_memory=True)
@@ -267,16 +270,40 @@ def _domainnet(args):
     def pte(b):
         b['pixel_values'] = [te(im.convert('RGB')) for im in b['image']]
         return b
-    train, fim = _fim_split(ds['train'], fim_size(args, 'domainnet121'))
+    full = ds['train']
+    held = None
+    if n_holdout:
+        from algorithms.engine.ffm_prism import holdout_indices
+        idx = holdout_indices(full['label'], int(n_holdout), len(args.labels))
+        keep = np.setdiff1d(np.arange(len(full)), idx)
+        held = (full.select(idx.tolist()).with_transform(pte), idx)
+        full = full.select(keep.tolist())
+    train, fim = _fim_split(full, fim_size(args, 'domainnet121'))
     args.num_classes = 121 if len(args.labels) == 121 else len(args.labels)
     dict_users = _partition(args, train['label'], train['domain'])
-    return train.with_transform(ptr), ds['test'].with_transform(pte), fim.with_transform(pte), dict_users
+    out = (train.with_transform(ptr), ds['test'].with_transform(pte), fim.with_transform(pte), dict_users)
+    return out + (held,) if n_holdout else out
 
 
-def _instruction(args, name):
+def uniform_holdout(n_total, n_holdout):
+    """CP-10d 0052 (LEDGAR / NI / Dolly short-horizon lr rule, docs/SWEEP_D.md amendment 2026-12-24): a fixed uniform
+    validation hold-out of n_holdout training rows, drawn with the validation generator (VAL_HOLDOUT_SEED, round 0,
+    'validation'); uniform rather than class-stratified because the smallest classes / categories are not known to
+    have n_holdout / n_classes rows. Sorted index array."""
+    from algorithms.engine.ffm_prism import VAL_HOLDOUT_SEED
+    from utils.prism import make_generator
+    if not 0 < int(n_holdout) < int(n_total):
+        raise ValueError(f'prism_val_holdout {n_holdout} must be in (0, {n_total})')
+    g = make_generator(VAL_HOLDOUT_SEED, 0, 'validation')
+    return np.sort(g.choice(int(n_total), int(n_holdout), replace=False))
+
+
+def _instruction(args, name, n_holdout=0):
     """As the authors' natural_instruction / dolly15k branches: Alpaca prompt, cutoff 512, no padding,
     train_on_inputs True (labels = input ids). Rows also keep 'prompt' (the prompt without the response) and
-    'reference' (the response) for generation-based ROUGE-L (utils/eval_ext.py)."""
+    'reference' (the response) for generation-based ROUGE-L (utils/eval_ext.py).
+    CP-10d 0052: n_holdout > 0 removes uniform_holdout rows from the training set first and returns them (mapped as
+    the test set) and their indices as a 5th value."""
     from transformers import AutoTokenizer
     if name == 'natural_instruction':
         full = hub_load(HUB[name])
@@ -298,12 +325,56 @@ def _instruction(args, name):
         r['prompt'] = alpaca_prompt(ex['instruction'], ex[inp])
         r['reference'] = ex[out]
         return r
+    held = None
+    if n_holdout:
+        idx = uniform_holdout(len(train), n_holdout)
+        held = (train.select(idx.tolist()), idx)
+        train = train.select(np.setdiff1d(np.arange(len(train)), idx).tolist())
     train, fim = _fim_split(train, fim_size(args, name))
     cats = sorted(set(train['category']))
     labels = [cats.index(c) for c in train['category']]
     args.num_classes = len(cats)
     tr, te, fi = (x.map(f) for x in (train, test, fim))
-    return tr, te, fi, _partition(args, labels)
+    res = (tr, te, fi, _partition(args, labels))
+    return res + ((held[0].map(f), held[1]),) if n_holdout else res
+
+
+def ledgar_with_holdout(args, n_holdout):
+    """CP-10d 0052: the unchanged LEDGAR branch of utils.data_pre_process.load_partition (through load_partition_ext)
+    on the training split minus uniform_holdout rows; the held rows are tokenised exactly as that branch does
+    (bert-base-uncased, lower case, max_length 512 padding, labels = label) and set to torch format.
+    Returns (load_partition result, held dataset, indices)."""
+    import utils.data_pre_process as dpp
+    from transformers import AutoTokenizer
+    held = {}
+    inner = dpp.load_dataset
+
+    def wrap(load):
+        def f(name, *a, **k):
+            ds = load(name, *a, **k)
+            if name == 'lex_glue' and k.get('split') == 'train' and 'val' not in held:
+                idx = uniform_holdout(len(ds), n_holdout)
+                held['val'], held['idx'] = ds.select(idx.tolist()), idx
+                ds = ds.select(np.setdiff1d(np.arange(len(ds)), idx).tolist())
+            return ds
+        return f
+    orig_cache, orig_hub = cache_only_load, hub_load
+    g = globals()
+    g['cache_only_load'], g['hub_load'] = wrap(orig_cache), wrap(orig_hub)
+    try:
+        res = load_partition_ext(args)
+    finally:
+        g['cache_only_load'], g['hub_load'] = orig_cache, orig_hub
+        dpp.load_dataset = inner
+    tok = AutoTokenizer.from_pretrained('bert-base-uncased', do_lower_case=True, use_fast=True)
+
+    def tf(ex):
+        b = tok(ex['text'], padding='max_length', max_length=512, truncation=True)
+        b['labels'] = [list(range(args.num_classes)).index(x) for x in ex['label']]
+        return b
+    val = held['val'].map(tf, batched=True)
+    val.set_format('torch')
+    return res, val, held['idx']
 
 
 def load_partition_ext(args):

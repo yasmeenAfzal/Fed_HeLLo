@@ -1,0 +1,4 @@
+_base_ : ['./cp10_fedhera_prismagg_m2.yaml']
+# CP-10d 0052 candidate fedhera_prismsimple_m2 (scripts/analysis/cand_0052.py): fedhera_prismagg_m2 plus these flags.
+prism_kalman: false
+prism_stage2: s1

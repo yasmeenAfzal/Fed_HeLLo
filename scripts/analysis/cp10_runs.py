@@ -23,6 +23,9 @@ _RUN_RE = re.compile(r'fedprism_cp10/(?:(.+)/)?cp10_(.+?)_\d{4}-\d\d-\d\d_\d\d-\
 # CP-10d 0030: Stage C / D runs of config/experiments/stage_c/<dataset>/<setting>/sc_<arm>.yaml; their setting key is
 # '<dataset>/<setting>' (e.g. 'ledgar/pat10_roc631')
 _RUN_RE_SC = re.compile(r'stage_c/([^/]+/[^/]+)/sc_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?/prism[^/]*$')
+# CP-10d 0052: Stage D runs with the recorded lrs (scripts/stage_d/tuned.py), under registry.jobs' setting keys
+_RUN_RE_SD3 = re.compile(r'stage_d_tuned/s3/([^/]+)/sc_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?/prism[^/]*$')
+_RUN_RE_SD = re.compile(r'stage_d_tuned/([^/]+/[^/]+)/sc_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?/prism[^/]*$')
 _ORIG_RE_SC = re.compile(r'stage_c/([^/]+/[^/]+)/sc_(.+?)_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_[^/]*)?$')
 
 
@@ -168,8 +171,13 @@ def describe(run_dir):
             man = {}
     conf = man.get('config', {}) or {}
     notes = []
-    m = _RUN_RE.search(str(run_dir))
-    sc = False
+    tuned = False
+    m = _RUN_RE_SD3.search(str(run_dir)) or _RUN_RE_SD.search(str(run_dir))   # CP-10d 0052
+    if m:
+        sc = tuned = True
+    else:
+        m = _RUN_RE.search(str(run_dir))
+        sc = False
     if not m:
         m = _RUN_RE_SC.search(str(run_dir))
         sc = m is not None
@@ -194,7 +202,7 @@ def describe(run_dir):
     gpu = man.get('gpu')
     return dict(arm=arm, setting=setting, seed=int(seed), man=man, path=run_dir, notes=notes, rounds=rounds, ev=ev,
                 n_rounds=len(rounds), expected_rounds=expected, complete=complete, gpu=gpu, model=gpu_model(gpu),
-                node=man.get('hostname'),
+                node=man.get('hostname'), tuned=tuned,
                 job=man.get('slurm_job_id'), start=man.get('start_time', ''))
 
 
@@ -210,7 +218,9 @@ def load_runs(paths, verbose=True):
             old = runs[key]
             # CP-10d 0037: a complete run always wins over an incomplete one (a cancelled re-run never shadows a
             # finished run); among equals, the later start time
-            keep = (r if (r['complete'], r['start']) >= (old['complete'], old['start']) else old)
+            # CP-10d 0052: a Stage D run with the recorded lrs (stage_d_tuned) always wins over a registered-config run
+            keep = (r if (r.get('tuned', False), r['complete'], r['start']) >=
+                    (old.get('tuned', False), old['complete'], old['start']) else old)
             print(f'WARNING: two runs for {key}: {old["path"]} and {r["path"]}; using ({keep["path"]})',
                   file=sys.stderr)
             runs[key] = keep

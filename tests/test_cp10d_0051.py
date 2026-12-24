@@ -123,24 +123,18 @@ def test_sweep_safe_ignores_14_days(tmp_path):
     from test_stage_d import _final_record, _smoke_file
     out = tmp_path / 'out'
     out.mkdir()
+    from pipeline_fixture import neutral_record
     env = dict(os.environ, STAGE_D_B4_RECORD=_final_record(tmp_path), STAGE_D_SUBMIT_DIR=str(out))
     ms = os.path.join(REPO, 'scripts/stage_d/make_submit.py')
     smoke = _smoke_file(tmp_path, s=400.0)          # 400 s per round: the full plan is far over 14 days
     run = lambda *a: subprocess.run([PY, ms] + list(a), cwd=REPO, env=env, capture_output=True, text=True)  # noqa
+    # CP-10d 0052 (amendment 2026-12-24c): with the pipeline records, --sweep-safe is superseded (refused); the
+    # 14-day refusal of the full submit is unchanged.
+    env['PIPELINE_0052_RECORD'] = neutral_record(tmp_path)
     p = run('--smoke', smoke)
     assert p.returncode == 5 and 'no submit file written' in p.stdout and not (out / 'submit_all.sh').exists()
     p = run('--smoke', smoke, '--sweep-safe')
-    assert p.returncode == 0, p.stdout[-3000:]
-    assert 'full plan: overall expected wall-clock' in p.stdout and '> 14 days' in p.stdout
-    assert 'what would need cutting' in p.stdout
-    safe = (out / 'submit_safe.sh').read_text().splitlines()
-    assert safe and (out / 'sweep_pins.json').exists()
-    assert {x.split()[8] for x in safe if x.split()[2] == 'RTX6000'} == {'rtx6000_unlimited', 'rtx6000_advanced'}
-    assert {x.split()[8] for x in safe if x.split()[2] == 'L40S'} <= {'gpu_advanced'}
-    assert 'SAFE QOS on RTX6000 (round-robin by MaxJobsPU; 12 concurrent)' in p.stdout
-    p = run('--smoke', smoke, '--sweep-safe')        # a second --sweep-safe keeps the pins of the first
-    assert p.returncode == 0 and 'groups keep the device model pinned in' in p.stdout
-
+    assert p.returncode == 2 and 'superseded by the CP-10d 0052 records' in p.stdout
 
 def test_rtx_first_packing():
     pf = lambda ds, g: P.pack_for(ds, ['fedra'], 'RTX6000', {(ds, 'fedra'): g} if g else {}, {}, {})[0]  # noqa

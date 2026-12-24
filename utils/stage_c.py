@@ -12,9 +12,12 @@ def is_ext(args):
 def check(args, cfg):
     if args.dataset not in EXT_DATASETS + ('cifar100',):
         raise NotImplementedError(f'dataset {args.dataset!r} is not set up (docs/STAGE_C.md)')
-    if is_ext(args) and int(cfg.get('prism_val_holdout', 0) or 0) > 0:
-        raise NotImplementedError('prism_val_holdout is CIFAR-100 only: Stage C runs are confirmation runs without '
-                                  'a validation hold-out (docs/STAGE_C.md)')
+    # CP-10d 0052: every dataset has a validation hold-out for development runs (step L and the LEDGAR / NI / Dolly
+    # short-horizon lr rule, docs/SWEEP_D.md); Stage C / D configs keep prism_val_holdout 0 (stage_d tests)
+    if is_ext(args) and args.method != 'fedhera' and args.dataset != 'domainnet121' and \
+            int(cfg.get('prism_val_holdout', 0) or 0) > 0:
+        raise NotImplementedError('prism_val_holdout on LEDGAR / NI / Dolly is implemented in the FedHera engine only '
+                                  '(the short-horizon lr rule tunes FedHera-based arms): ' + str(args.dataset))
 
 
 def load(args):

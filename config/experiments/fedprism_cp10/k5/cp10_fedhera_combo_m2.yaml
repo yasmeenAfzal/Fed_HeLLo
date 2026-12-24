@@ -1,0 +1,4 @@
+_base_ : ['./cp10_fedhera_prismagg_m2.yaml']
+# CP-10d 0052 C2 combination (pipeline_0052.py c2-submit): client rule fedhera_m2_fcurv01 x server rule fedhera_fisheragg_prismagg_m2.
+fedhera_fcurv_mu: 0.1
+fedhera_fisheragg: true

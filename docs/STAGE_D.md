@@ -409,3 +409,29 @@ changes. Re-hash with `python scripts/stage_d/record_b4.py --amend 2026-12-24b` 
 4. **Re-smoke (you submit):** `python scripts/stage_c/smoke.py memory --write scripts/stage_c/memory_resmoke.sh`,
    then `bash scripts/stage_c/memory_resmoke.sh`. This covers every LEDGAR, Dolly and NI arm on the RTX PRO 6000, one
    run per GPU. Then run `python scripts/stage_c/smoke.py merge` and give the merged file to `make_submit.py --smoke`.
+
+## Amendment 2026-12-24c
+
+CP-10d 0052. Yasmeen, 2026-12-24, with no Stage D result seen. Re-hash with
+`python scripts/stage_d/record_b4.py --amend 2026-12-24c` (after 2026-12-24b). Stage D is on hold until the
+CP-10d 0052 pipeline (docs/SWEEP_D.md amendment 2026-12-24) has recorded step L, the confirmation and the LEDGAR / NI /
+Dolly lrs; `make_submit.py`, `submit_job.sh` and `stats.py` refuse without them (scripts/stage_d/tuned.py).
+
+1. **Method slot:** the method the confirmation adopted (docs/PIPELINE_0052.json 'confirm'), else the B4 winner.
+2. **Learning rates (pre-registered; no arm takes the method's lr unless it is the method or one of its ablations):**
+   CIFAR-100 and DomainNet-121 (all their settings, S3 included): an arm tuned in step L its lr; the method its lr
+   family's lr; arms with the same client work as a tuned arm that arm's lr (fedhello_original as fedhello_fixed,
+   fedhera_m1 as fedhera_m2, flexlora_samples as flexlora, the S4 plug-ins as their plain arm); S5 ablations of the
+   method the method's lr, S5 FedHera-side controls FedHera M2's; any other arm its a-priori lr x the median over the
+   tuned baselines (FedHera M2, FlexLoRA, HetLoRA, Fed-HeLLo fixed, FedPLoRA) of tuned / a-priori. LEDGAR / NI /
+   Dolly: the method and FedHera M2 their recorded lrs, FedHera M1 FedHera M2's, any other arm its a-priori lr x
+   FedHera M2's tuned / a-priori. Caveat recorded: CIFAR-100 / DomainNet lrs were tuned at 100 rounds.
+3. **Configs:** a run whose recorded lr equals its registered config's lr, with no other change, uses the registered
+   config unchanged (a run already made from it counts). Every other run uses
+   config/experiments/stage_d_tuned/<dataset>/<setting>/sc_<arm>.yaml (S3: stage_d_tuned/s3/<setting>/), its
+   registered base plus the method's flags and local_lr; run discovery gives them the registered setting keys. On Stage
+   D seeds a run counts only if it was made from the config the records give it.
+4. **S5 re-based on the method:** PRISM ablations take the method's flags plus their own (dropped if the method has no
+   PRISM aggregation, or identical to the method); FedHera-side controls unchanged; one leave-one-out arm per new
+   mechanism of the method (`<method>_no_fcurv`, `_no_fisheragg`, `_no_prism`) unless it equals FedHera M2 or
+   FedHera + PRISM. Seeds, settings, blocks, endpoints, statistics, the 14-day check and the packing are unchanged.

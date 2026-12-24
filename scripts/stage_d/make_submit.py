@@ -472,6 +472,27 @@ def main(argv=None):
     if rec is None:
         print(f'!! {why}')
         return 3
+    # CP-10d 0052 (docs/STAGE_D.md amendment 2026-12-24c): Stage D runs only with the pipeline's records: the adopted
+    # method, every arm at its recorded lr, S5 re-based (scripts/stage_d/tuned.py)
+    import tuned as TU
+    ok, why = TU.ready()
+    if not ok:
+        print(f'!! Stage D refused: {why}')
+        return 3
+    if a.sweep_safe or a.sweep_held:
+        print('!! --sweep-safe / --sweep-held are superseded by the CP-10d 0052 records (amendment 2026-12-24c): '
+              'every Stage D run now uses the recorded lrs; run make_submit.py without them')
+        return 2
+    trec = TU.record()
+    TU.install(trec)
+    tfiles = {}
+
+    def rewrite(runs):
+        new, files = TU.rewrite(runs, trec, rec['winner'])
+        tfiles.update(files)
+        TU.write(files)
+        return new
+    method = TU.method_def(trec)[0]
     smoke = [f for pat in a.smoke for f in glob.glob(pat)]
     pk = P.peaks(smoke)
     meas = P.measurements(smoke, a.runs)
@@ -481,14 +502,15 @@ def main(argv=None):
 
     def build_fn(exclude=(), keep=None, pins=None):
         return P.build(rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=blocks, exclude=exclude,
-                       keep=keep, pins={**old_pins, **(pins or {})} or None)
+                       keep=keep, pins={**old_pins, **(pins or {})} or None, rewrite=rewrite)
     if old_pins:
         print(f'{len(old_pins)} groups keep the device model pinned in {PINS}')
     jobs = build_fn()
     # CP-10d 0042: S4 is placed together with the other blocks (one build) when included, so its groups keep one model;
     # CP-10d 0044: the same for S5
     opt_all = jobs if (a.include_s4 and a.include_s5) else P.build(
-        rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=('P', 'S1', 'S2', 'S3', 'S4', 'S5'))
+        rec['winner'], meas, allow_proxy=not a.no_proxy, pk=pk, blocks=('P', 'S1', 'S2', 'S3', 'S4', 'S5'),
+        rewrite=rewrite)
     s4_report([j for j in opt_all if j['blocks'] == ['S4']], a.include_s4)
     s5_report([j for j in opt_all if j['blocks'] == ['S5']], a.include_s5)
     report(jobs)
@@ -533,7 +555,8 @@ def main(argv=None):
         open(path, 'w').write(text)
         print(f'wrote {path} ({text.count(chr(10))} lines)')
     open(SMOKE_OUT, 'w').write(SMOKE_LINES)
-    print(f'FedPRISM = {rec["winner"]}; {len(files)} file(s), cheapest datasets first')
+    print(f'FedPRISM = {method} (CP-10d 0052 records; B4 winner {rec["winner"]}); {len(tfiles)} tuned configs under '
+          f'config/{TU.TUNED_DIR}; {len(files)} file(s), cheapest datasets first')
     return 0
 
 

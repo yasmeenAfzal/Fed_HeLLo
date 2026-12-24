@@ -313,7 +313,9 @@ def _hours(t):
 def test_make_submit(tmp_path):
     out = tmp_path / 'out'
     out.mkdir()
-    env = dict(os.environ, STAGE_D_B4_RECORD=_final_record(tmp_path), STAGE_D_SUBMIT_DIR=str(out))
+    from pipeline_fixture import neutral_record   # CP-10d 0052: records with every lr = the registered lr
+    env = dict(os.environ, STAGE_D_B4_RECORD=_final_record(tmp_path), STAGE_D_SUBMIT_DIR=str(out),
+               PIPELINE_0052_RECORD=neutral_record(tmp_path))
     ms = os.path.join(REPO, 'scripts/stage_d/make_submit.py')
     run = lambda *a: subprocess.run([PY, ms] + list(a), cwd=REPO, env=env, capture_output=True, text=True)  # noqa
     p = run()                                                       # no measurements: nothing written
@@ -383,5 +385,7 @@ def test_submit_job_refuses_without_b4(tmp_path):
         assert p.returncode == 3 and 'B4 is not final' in p.stdout
     p = subprocess.run(['bash', 'scripts/stage_d/submit_job.sh', 'L40S', '04:00:00', '0', '10',
                         'experiments/stage_c/ledgar/pat10_roc631/sc_nope.yaml', 'nope'], cwd=REPO,
-                       env=dict(env, STAGE_D_B4_RECORD=_final_record(tmp_path)), capture_output=True, text=True)
+                       env=dict(env, STAGE_D_B4_RECORD=_final_record(tmp_path),
+                                PIPELINE_0052_RECORD=__import__('pipeline_fixture').neutral_record(tmp_path)),
+                       capture_output=True, text=True)
     assert p.returncode == 2 and 'missing config' in p.stdout

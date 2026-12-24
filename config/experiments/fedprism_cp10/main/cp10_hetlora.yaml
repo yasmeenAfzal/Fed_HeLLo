@@ -1,0 +1,6 @@
+_base_ : ['../../stage_c/cifar100/pat10_roc631/sc_hetlora.yaml']
+# CP-10d 0052 step L (docs/SWEEP_D.md): the Stage D main-setting config of hetlora as a development run:
+# 100 rounds, validation hold-out 5000, test only every 5th and last 10 rounds.
+round: 100
+prism_val_holdout: 5000
+prism_eval_schedule: sparse

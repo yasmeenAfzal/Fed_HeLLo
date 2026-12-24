@@ -175,3 +175,69 @@ Yasmeen, 2026-12-23, with no Stage D result and no sweep result seen. It changes
 3. **Unchanged:** the decision rule, seeds and waves of this sweep; the ADOPTED / NOT ADOPTED consequences in item 4;
    docs/STAGE_D.md and its frozen hash. The 14-day wall-clock refusal of make_submit applies to `--sweep-held` and the
    full submit, not to the safe subset (CP-10d 0051).
+
+## Amendment 2026-12-24 (CP-10d 0052)
+
+Yasmeen, 2026-12-24, written before any run of this amendment. **Seen before writing it:** sweep D wave 1 on CIFAR
+main, development seeds 0-2, validation (her typed summary; `python scripts/analysis/pipeline_0052.py wave1 log/`
+records it together with the per-seed table that `sweep_d.py report` prints from log/):
+FedHera M2 lr 0.005 -> 25.5 %, 0.01 -> 66.8 %, 0.02 -> 83.7 %; FedHera + PRISM minus FedHera at lr 0.01 +0.40 points;
+every FedHera-D arm collapses to 1-2 %; headroom (step H) top +7.2 points, top_iid +22.1 points. No Stage D result has
+been seen. This amendment replaces item 4 of the order and amendment 2026-12-23b item 1 (Stage D, safe and held, is on
+hold until the pipeline below has recorded its decision); wave 2 of the sections above is not run.
+
+1. **FedHera-D is dropped, as found.** Diagnosis (fixture, real engine, 8 rounds): beta = 0 installs no hook and is
+   bit-for-bit FedHera; beta = 1e-9 equals it to 6 digits; the sign is right (the step moves along the server's last
+   applied direction); D uses the same lr, tau and rank masks (prefix only, frozen tail untouched). With beta 0.25 /
+   0.5 the update norm grows every round (plain about 0.28 flat; beta 0.5: 0.63 -> 2.0) and the cosine to the previous
+   direction goes to 0.97 (plain about 0): positive feedback. The direction is the server's previous update, constant
+   in the round; AdamW turns a constant gradient bias into lr-sized coherent steps, so the next update aligns with it
+   and grows. This is the design (a momentum-like term without decay under an adaptive optimizer), not a coding bug, so
+   by Yasmeen's rule it stays out. Its code and configs stay for the record; `fedhera_d_beta` is refused together with
+   F1 / F2.
+2. **Pipeline (one command per stage, scripts/analysis/pipeline_0052.py; each refuses without the previous record,
+   records once in docs/PIPELINE_0052.json, and writes the next submit file).** Scores are validation scores (mean of
+   the last 10 rounds); no rule reads a test number.
+   - **Stage 0, GPU profile** (`profile-submit`, one job <= 1 h, RTX PRO 6000, QOS rtx6000_unlimited; writes
+     log/profile_0052.json): each new candidate against FedHera M2 on CIFAR-100 (3 rounds, 5 clients) and Natural
+     Instructions / LLaMA (2 rounds, 2 clients); seconds per round of svd + train + aggregate (rounds >= 1) and the
+     CUDA peak allocated memory. **Budgets: time <= 1.10 x, memory <= 1.05 x on both.** Step L refuses unless every
+     new candidate passes. `withdraw ARM --reason` drops a failed NEW candidate only (never FedHera, FedHera + PRISM or
+     a baseline), only before step L is written, and records its profile numbers, the reason and the date.
+   - **Stage 1, step L** (lr tuning): local_lr in {0.01, 0.02, 0.04, 0.08}, seeds 0-2, 100 rounds, on CIFAR main
+     (hold-out 5000) and DomainNet main (hold-out 2420, 20 per class); arms FedHera M2, FedHera + PRISM, FlexLoRA,
+     HetLoRA, Fed-HeLLo fixed, FedPLoRA and the four candidate families (F1 at mu 0.1, F2, F2 + PRISM, PRISM-simple).
+     Rule: per (setting, arm), among lrs with no diverged seed (non-finite loss, collapse, score < 0.05), the best
+     pooled score; lrs within 0.5 points tie and the smallest is chosen. **Extension:** while the choice is the
+     largest lr run, the next lr (0.16, then 0.32) is run on the same seeds; it stops at the first choice below the
+     largest lr (so at divergence) and at 0.32 (flagged EDGE). Existing runs of the same config are reused. Recorded
+     in docs/STEP_L_RECORD.json; the record notes that 100-round lrs are used for 500-round Stage D runs.
+   - **Stage 2, C1:** every candidate at its tuned lr on CIFAR main, CIFAR k5 (takes main's lrs) and DomainNet main,
+     seeds 0-2, with tuned FedHera M2 and FedHera + PRISM. F1 variants (mu 0.01, 1) take the F1 family's lr.
+   - **Stage 3, C2:** the best client rule (F1 mu with the largest pooled gain over tuned FedHera) x the best server
+     rule (F2, F2 + PRISM, PRISM-simple, FedHera + PRISM), at the F1 family's lr, if both gain (pooled); else not run.
+   - **Stage 4, dev decision:** winner = the largest pooled gain over tuned FedHera M2 (9 pairs: 3 settings x 3 seeds)
+     among candidates that gain on every setting, have no collapse and meet the budgets (FedHera + PRISM at its tuned
+     lr is eligible too). Every candidate is reported pooled, per setting, per seed, with the one-sided paired t and
+     marks at >= 3 and >= 5 points. Exactly one winner goes on; none: the frozen method stays.
+   - **Stage 5-6, wave 2 and confirmation:** the winner and tuned FedHera M2 on fresh seeds 15-19, same three
+     settings. **Adopt** if the pooled gain (15 pairs) >= 3.0 points, one-sided paired t p < 0.05, no collapse; else
+     **adopt with the target recorded as not met** if >= 1.0 point with p < 0.05 and no collapse; else the frozen
+     method (the B4 winner) stays. Never re-selected on seeds 15-19. Mirrored into docs/B4_RECORD.json
+     ('pipeline_0052'; the frozen hashes are untouched).
+   - **Stage 7, LEDGAR / NI / Dolly:** {0.5, 1, 2} x the a-priori lr (LEDGAR 0.0005, NI / Dolly 0.0003) for the Stage D
+     method and FedHera M2, main setting, seeds 0-2, LEDGAR 100 of 500 rounds and NI / Dolly their 25 rounds, on a
+     uniform validation hold-out of the training set (LEDGAR 1000 rows, NI / Dolly 200; FedHera engine); same rule,
+     divergence = non-finite loss; an edge choice is flagged, not extended.
+   - **Stage 8, Stage D:** docs/STAGE_D.md amendment 2026-12-24c.
+3. **Candidates (every one tried is listed here; nothing else is added after a result):** F1 `fedhera_m2_fcurv001`,
+   `fedhera_m2_fcurv01`, `fedhera_m2_fcurv1` (client: mu / 2 sum F_g (Delta)^2, mu 0.01 / 0.1 / 1); F2
+   `fedhera_fisheragg_m2` (server: per-coordinate merge with weights n_i F_i, normalised so FedHera's weight mass is
+   kept); F2 + PRISM `fedhera_fisheragg_prismagg_m2` (PRISM shrinkage on the Fisher-weighted rows); PRISM-simple
+   `fedhera_prismsimple_m2` (PRISM mean + James-Stein shrinkage only: no Kalman, no gate); the combination
+   `fedhera_combo_m2` (C2). Definitions: utils/fisher.py, scripts/analysis/cand_0052.py. Fisher factors: outer(E[g^2],
+   E[a^2]) per LoRA-adapted module from the last local epoch, backward / forward hooks, fp32 in place on the device,
+   normalised to mean 1, fp16 upload (MB logged), no per-sample gradients. mu = 0, F constant: bit-for-bit FedHera
+   (tests/test_cp10d_0052.py).
+4. **Unchanged:** the CP-10 / B4 records, docs/STAGE_D.md's run set and statistics, the original Fed-HeLLo code and
+   configs. RTX PRO 6000 packs 3 runs per job (scripts/sbatch/aoraki_gpu_nodes.conf MAX_PACK 3); L40S stays 2.

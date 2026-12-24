@@ -117,8 +117,20 @@ def holdout_indices(labels, n_holdout, n_classes):
 def _load_partition_with_holdout(args, n_holdout):
     """Run the unchanged load_partition on the training set minus a fixed validation hold-out.
     Only `utils.data_pre_process.load_dataset` is wrapped, for the duration of the call."""
+    if args.dataset == 'domainnet121':   # CP-10d 0052 (step L): the hold-out inside the DomainNet-121 loader
+        from utils.datasets_ext import _domainnet
+        tr, te, fi, du, (val, idx) = _domainnet(args, n_holdout)
+        return (args, tr, te, None, None, du, fi), val, idx
+    if args.dataset in ('natural_instruction', 'dolly15k'):   # CP-10d 0052: LLM short-horizon lr rule
+        from utils.datasets_ext import _instruction
+        tr, te, fi, du, (val, idx) = _instruction(args, args.dataset, n_holdout)
+        return (args, tr, te, None, None, du, fi), val, idx
+    if args.dataset == 'ledgar':
+        from utils.datasets_ext import ledgar_with_holdout
+        return ledgar_with_holdout(args, n_holdout)
     if args.dataset != 'cifar100' or 'vit' not in args.model:
-        raise NotImplementedError('prism_val_holdout is implemented for CIFAR-100 / ViT only')
+        raise NotImplementedError('prism_val_holdout is implemented for CIFAR-100, DomainNet-121, LEDGAR, '
+                                  'Natural Instructions and Dolly-15k only')
     import utils.data_pre_process as dpp
     from transformers import AutoImageProcessor
     from torchvision.transforms import Compose, Normalize, Resize, ToTensor
@@ -214,7 +226,10 @@ def substring_frozen(name, no_weight_lora):
 def train_micro_of(args):
     """CP-10d 0052: the train_micro_batch config value (0 / None = off); refused unless the task is text
     classification (row-mean loss: the chunked gradient is the full-batch gradient only for that)."""
-    m = int(getattr(args, 'train_micro_batch', 0) or 0)
+    try:   # some callers pass a mapping whose missing attributes raise KeyError
+        m = int(getattr(args, 'train_micro_batch', 0) or 0)
+    except KeyError:
+        m = 0
     if m < 0:
         raise ValueError('train_micro_batch must be >= 0')
     if m and (getattr(args, 'data_type', None) != 'text' or getattr(args, 'dataset', None) != 'ledgar'):
@@ -233,9 +248,12 @@ class LocalUpdateExactFreeze(LocalUpdate):
     loop is unchanged.
     train_micro_batch (CP-10d 0052, config key, default 0 = off): each batch's forward / backward runs in chunks of at
     most that many rows with full-batch dropout masks (utils/micro_batch.py); one optimizer step per batch as before.
-    Text classification (LEDGAR) only."""
+    Text classification (LEDGAR) only.
+    epoch_begin_hook (CP-10d 0052, Fisher factors of utils/fisher.py): if set, called as epoch_begin_hook(model, epoch)
+    before each local epoch; it only installs bookkeeping. None (default): the loop is unchanged."""
     epoch_hook = None
     grad_hook = None
+    epoch_begin_hook = None
 
     def lora_tuning(self, model, ldr_train, args, client_index, client_real_id, round, hete_group_id):
         import numpy as _np
@@ -263,6 +281,8 @@ class LocalUpdateExactFreeze(LocalUpdate):
             from utils.micro_batch import micro_backward
         total_loss = []
         for t_au in range(self.args.tau):
+            if self.epoch_begin_hook is not None:
+                self.epoch_begin_hook(accelerator.unwrap_model(model), t_au)
             with accelerator.accumulate(model):
                 for step, batch in tqdm(enumerate(train_dataloader), total=len(train_dataloader),
                                         desc=f'Local Training Client {client_index} Tau: {t_au}',

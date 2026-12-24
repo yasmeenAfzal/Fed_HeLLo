@@ -362,7 +362,7 @@ def test_pack_from_measured_peak_and_pins(monkeypatch):
     monkeypatch.setattr(P, 'RTX_FIRST', False)
     monkeypatch.setattr(P, 'RTX_PACK_CAP', {})
     mem = P.gpu_mem_gb()
-    pack = P.max_pack()
+    pack = dict(P.max_pack(), RTX6000=2)   # the pre-0052 conf (CP-10d 0052: RTX6000 MAX_PACK 3)
     assert mem['L40S'] == pytest.approx(46068 / 1024) and mem['RTX6000'] == pytest.approx(97887 / 1024)
     pk = {('cifar100', 'a'): 10.0, ('cifar100', 'b'): 12.0, ('cifar100', 'big'): 20.0}
     n, note = P.pack_for('cifar100', ['a', 'b'], 'L40S', pk, pack, mem)

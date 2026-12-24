@@ -8,7 +8,8 @@
 # scripts/sbatch/gpu_inventory.sh). Every job checks the device on the node and exits (code 5) on a mismatch.
 #   PACK=0 (default): one array job, one task (and one GPU) per arm (cp10_arms.sbatch); ARRAY defaults to all arms.
 #   PACK=1: the arms run concurrently on one GPU (cp10_pack.sbatch), at most MAX_PACK per job (memory guard
-#           n x 18.5 GB <= 0.9 x GPU memory, and the conf file's MAX_PACK: 2 on every model), cpus 8 and 32 GB per arm.
+#           n x PER_ARM_GB <= 0.9 x GPU memory, and the conf file's MAX_PACK: 2 on the L40 / L40S, 3 on the RTX PRO
+#           6000 since CP-10d 0052), cpus 8 and 32 GB per arm.
 # TIME defaults to 03:00:00 (scripts/analysis/plan_cp10_hours.py prints measured values).
 # Refuses when 0007c-or-later runs of the same (setting, seed) already exist under log/ on another device model.
 # Older (NOT PAIRED) runs are ignored by this check.

@@ -255,7 +255,8 @@ def test_original_engine_refuses_instruction_data(env, tmp_path):
 
 def test_holdout_refused_off_cifar(env, tmp_path):
     p, _ = run_main(tmp_path, env, 'ledgar', 'fedprism', extra='prism_val_holdout = 100\n')
-    assert p.returncode != 0 and 'prism_val_holdout is CIFAR-100 only' in p.stderr
+    # CP-10d 0052: LEDGAR / NI / Dolly hold-outs exist in the FedHera engine only (short-horizon lr rule)
+    assert p.returncode != 0 and 'prism_val_holdout on LEDGAR / NI / Dolly is implemented in the FedHera engine' in p.stderr
 
 
 # ------------------------------------------------------------------ memory check plumbing (CP-10d 0031)

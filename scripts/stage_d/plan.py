@@ -507,13 +507,16 @@ def balance(options, max_moves=2000):
 
 
 def build(winner, meas, allow_proxy=False, blocks=('P', 'S1', 'S2', 'S3'), floor_unmeasured=False, pk=None,
-          exclude=(), keep=None, pins=None):
+          exclude=(), keep=None, pins=None, rewrite=None):
     """pk: {(dataset, arm): measured peak GB} (peaks()); None = no memory measurements (every non-LLM job 1 run, every
     group on the RTX PRO 6000). exclude: {(block, dataset)} left out (make_submit's what-to-cut table).
     CP-10d 0049 (make_submit --sweep-safe / --sweep-held): keep(run) -> bool keeps only those runs; pins
-    {(dataset, setting_key, seed): model} fixes the device model of those groups (no balancing for them)."""
+    {(dataset, setting_key, seed): model} fixes the device model of those groups (no balancing for them).
+    CP-10d 0052: rewrite(runs) -> runs replaces the registered runs (make_submit passes tuned.rewrite)."""
     runs = [j for j in R.jobs(winner, check=False, blocks=blocks) if (j['block'], j['dataset']) not in set(exclude)
             and (keep is None or keep(j))]
+    if rewrite is not None:   # CP-10d 0052 (scripts/stage_d/tuned.py): method slot, tuned lrs, S5 re-based
+        runs = rewrite(runs)
     groups = defaultdict(list)
     for j in runs:
         # CP-10d 0041: block S4 runs are their own jobs (same group, so the same device model as the plain arms), so

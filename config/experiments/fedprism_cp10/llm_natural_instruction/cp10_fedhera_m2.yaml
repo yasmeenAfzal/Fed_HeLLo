@@ -1,0 +1,6 @@
+_base_ : ['../../stage_c/natural_instruction/pat15_roc631/sc_fedhera_m2.yaml']
+# CP-10d 0052 LEDGAR / NI / Dolly short-horizon lr rule (docs/SWEEP_D.md amendment 2026-12-24):
+# 25 rounds, uniform validation hold-out of 200 training rows, sparse test.
+round: 25
+prism_val_holdout: 200
+prism_eval_schedule: sparse

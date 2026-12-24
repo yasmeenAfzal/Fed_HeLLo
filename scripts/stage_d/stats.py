@@ -64,9 +64,10 @@ def families(winner):
     for plug, plain in R.S4_ARMS.items():   # CP-10d 0041: opt-in block; WITHHELD unless its runs exist
         fams.append(('SECONDARY S4', f'{plug} - {plain} (PRISM as a plug-in, opt-in block)', plug,
                      [(f'{ds}/{R.MAIN[ds]}', plain, R.S4_SEEDS) for ds in R.S4_DATASETS]))
-    for a in R.S5_ARMS:   # CP-10d 0044: opt-in ablation block; WITHHELD unless its runs exist
-        fams.append(('SECONDARY S5', f'{R.S5_REFERENCE} - {a} (ablation of the method, opt-in block)',
-                     R.result_arm(R.S5_REFERENCE), [(f'{ds}/{R.MAIN[ds]}', a, R.S5_SEEDS) for ds in R.S5_DATASETS]))
+    s5_ref, s5_arms = S5_OVERRIDE or (R.S5_REFERENCE, list(R.S5_ARMS))   # CP-10d 0052: re-based on the method
+    for a in s5_arms:   # CP-10d 0044: opt-in ablation block; WITHHELD unless its runs exist
+        fams.append(('SECONDARY S5', f'{s5_ref} - {a} (ablation of the method, opt-in block)',
+                     R.result_arm(s5_ref), [(f'{ds}/{R.MAIN[ds]}', a, R.S5_SEEDS) for ds in R.S5_DATASETS]))
     for a in R.S3_ARMS:
         members = sorted({(j['setting_key'], R.result_arm(a)) for j in planned if j['block'] == 'S3'})
         members = [(k, arm, sorted({j['seed'] for j in planned if j['block'] == 'S3' and j['setting_key'] == k}))
@@ -76,6 +77,30 @@ def families(winner):
 
 
 ALL_BLOCKS = ('P', 'S1', 'S2', 'S3', 'S4', 'S5')
+S5_OVERRIDE = None   # CP-10d 0052: (reference arm, [ablation arms]) of the re-based S5 block (scripts/stage_d/tuned.py)
+
+
+def tuned_view(runs, b4_winner, out=print):
+    """CP-10d 0052 (docs/STAGE_D.md amendment 2026-12-24c): (method, runs) for the Stage D analysis: the method is
+    the adopted one; on the Stage D seeds only runs made with the recorded lrs (stage_d_tuned configs) count; S5 is the
+    re-based block. None when the records are missing."""
+    global S5_OVERRIDE
+    import tuned as TU
+    ok, why = TU.ready()
+    if not ok:
+        out(f'!! {why}: the Stage D analysis needs the CP-10d 0052 records')
+        return None
+    trec = TU.record()
+    method = TU.method_def(trec)[0]
+    planned, _ = TU.rewrite(R.jobs(b4_winner, check=False, blocks=ALL_BLOCKS), trec, b4_winner)
+    S5_OVERRIDE = (method, sorted({j['arm'] for j in planned if j['block'] == 'S5'} - {method}))
+    want = {(j['setting_key'], j['result_arm'], j['seed']): j['tuned'] for j in planned}
+    seeds = set(R.SEEDS_FULL) | set(R.S5_SEEDS) | set(R.S4_SEEDS)
+    # a run on a Stage D seed counts only if it was made from the config the records give it (tuned or registered)
+    dropped = [k for k, r in runs.items() if k[2] in seeds and k in want and bool(r.get('tuned')) != want[k]]
+    if dropped:
+        out(f'  ({len(dropped)} runs on Stage D seeds without the recorded lrs are not counted, e.g. {dropped[0]})')
+    return method, {k: r for k, r in runs.items() if k not in set(dropped)}
 
 
 def method_status(runs, winner):
@@ -263,9 +288,13 @@ def main(argv=None):
         print(f'!! {why}: the Stage D analysis needs the recorded B4 winner')
         return 3
     runs = load_runs(a.paths, verbose=False)
-    report(runs, rec['winner'], only=a.family)
-    secondary_endpoints(runs, rec['winner'])
-    power(runs, rec['winner'], a.power_seeds)
+    tv = tuned_view(runs, rec['winner'])
+    if tv is None:
+        return 3
+    method, runs = tv
+    report(runs, method, only=a.family)
+    secondary_endpoints(runs, method)
+    power(runs, method, a.power_seeds)
     return 0
 
 

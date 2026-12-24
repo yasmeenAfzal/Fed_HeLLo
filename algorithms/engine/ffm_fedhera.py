@@ -53,7 +53,10 @@ from .ffm_prism import (_cfg, _args_dict, _load_partition_with_holdout, LocalUpd
 FEDHERA_DEFAULTS = dict(fedhera_tiers='matched', fedhera_safety=None, fedhera_atw=True, fedhera_atw_temperature=2.0,
                         fedhera_r0=8, fedhera_agg='fedhera',
                         fedhera_agg_renorm=False, fedhera_agg_exclude_tail=False,   # CP-10d 0045 (S5), FedHera sum only
-                        fedhera_d_beta=0.0)   # CP-10d 0046: drift-corrected client step (utils/fedhera_d.py), 0 = off
+                        fedhera_d_beta=0.0,   # CP-10d 0046: drift-corrected client step (utils/fedhera_d.py), 0 = off
+                        # CP-10d 0052 (utils/fisher.py): F1 Fisher-weighted proximal term (0 = off), F2 Fisher-weighted
+                        # server merge (off); both need the Fisher factors of the last local epoch
+                        fedhera_fcurv_mu=0.0, fedhera_fisheragg=False, fedhera_fisheragg_eps=1e-3)
 _MOD_RE = re.compile(r'layer\.(\d+)\.attention\.attention\.(query|value)$')
 # CP-10d 0030: the same modules in BERT (LEDGAR) and the two causal LMs (LLaMA-style, OPT); used only off CIFAR-100
 _MOD_RE_EXT = re.compile(r'layers?\.(\d+)\.(?:attention\.attention|attention\.self|self_attn)\.(query|value|q_proj|v_proj)$')
@@ -82,6 +85,19 @@ def _fh_cfg(args):
     c['fedhera_d_beta'] = float(c['fedhera_d_beta'] or 0.0)
     if not 0.0 <= c['fedhera_d_beta'] < 1.0:
         raise ValueError('fedhera_d_beta must be in [0, 1)')
+    c['fedhera_fcurv_mu'] = float(c['fedhera_fcurv_mu'] or 0.0)
+    c['fedhera_fisheragg'] = bool(c['fedhera_fisheragg'])
+    c['fedhera_fisheragg_eps'] = float(c['fedhera_fisheragg_eps'])
+    if c['fedhera_fcurv_mu'] < 0:
+        raise ValueError('fedhera_fcurv_mu must be >= 0')
+    if not c['fedhera_fisheragg_eps'] > 0:
+        raise ValueError('fedhera_fisheragg_eps must be > 0')
+    if c['fedhera_fisheragg'] and (c['server_momentum'] > 0 or c['fedhera_agg_renorm'] or c['fedhera_agg_exclude_tail']):
+        raise ValueError('fedhera_fisheragg replaces the plain FedHera sum: not with server_momentum, '
+                         'fedhera_agg_renorm or fedhera_agg_exclude_tail')
+    if (c['fedhera_fisheragg'] or c['fedhera_fcurv_mu'] > 0) and c['fedhera_d_beta'] > 0:
+        raise ValueError('fedhera_d_beta (dropped, docs/SWEEP_D.md amendment 2026-12-24) is not combined with F1 / F2')
+    c['fisher'] = c['fedhera_fisheragg'] or c['fedhera_fcurv_mu'] > 0
     return c
 
 
@@ -118,6 +134,23 @@ def fedhera_server_update(dense, deltas, w, momentum=0.0, server_lr=1.0, buf=Non
     for k in dense:
         buf[k] = momentum * buf[k] + step[k] if k in buf else step[k]
         dense[k] = dense[k] + float(server_lr) * buf[k]
+
+
+def fisher_prism_rows(deltas, w, fisher_up, keys, eps):
+    """CP-10d 0052 (F2 + PRISM, utils/fisher.py): a copy of `deltas` in which, for every module, the Delta_i of the
+    clients that trained it (r_main > 0, the rows PRISM's branch takes) are replaced by alpha_i o Delta_i. A module
+    where a contributor has no factors keeps its rows; equal factors give the rows unchanged (alpha_i = 1)."""
+    from utils import fisher as fz
+    new = [(i, dict(d), rm) for i, d, rm in deltas]
+    for k in keys:
+        idx = [j for j, (_, d, rm) in enumerate(deltas) if k in d and rm[k] > 0]
+        fs = [fisher_up[j].get(k) for j in idx]
+        if not idx or any(f is None for f in fs):
+            continue
+        rows = fz.fisher_rows([deltas[j][1][k] for j in idx], [w[j] for j in idx], fs, eps)
+        for j, r in zip(idx, rows):
+            new[j][1][k] = r
+    return new
 
 
 def lora_modules(net, ext=False):
@@ -197,6 +230,12 @@ def ffm_fedhera(args):
     if fcfg['fedhera_d_beta'] > 0:
         from utils.fedhera_d import FactorDirection
         corr = FactorDirection(fcfg['fedhera_d_beta'])
+    curv, fisher_g = None, {}   # CP-10d 0052: F1 hook builder and the global Fisher F_g (utils/fisher.py)
+    if fcfg['fisher']:
+        from utils import fisher as fz
+        if fcfg['fedhera_fcurv_mu'] > 0:
+            curv = fz.Curvature(fcfg['fedhera_fcurv_mu'])
+    fisher_const = os.environ.get('FEDPRISM_TEST_FISHER_CONSTANT') == '1'   # tests only: every F_i = 1
     head_keys = [k for k in global_model if 'classifier' in k]
     head_state = {k: global_model[k].detach().cpu().clone() for k in head_keys}
 
@@ -280,6 +319,7 @@ def ffm_fedhera(args):
         t2 = time.time()
         deltas, weights, losses, head_updates, ranks, lambdas = [], [], [], [], [], []
         bytes_up = bytes_down = bytes_down_theirs = 0
+        fisher_up, bytes_fisher_up, bytes_fisher_down = [], 0, 0
         for i in selected:
             g = args.user_groupid_list[i]
             model = copy.deepcopy(net_glob)
@@ -336,10 +376,21 @@ def ffm_fedhera(args):
                 local_solver.epoch_hook = hook
             if corr is not None:   # CP-10d 0046: None in round 0 and when no module has a direction
                 local_solver.grad_hook = corr.client_hook(pt)
+            collector, p0s = None, None
+            if fcfg['fisher']:   # CP-10d 0052: Fisher factors of the last local epoch; F1 hook (None in round 0)
+                collector = fz.FisherCollector({k: cm[k] for k in keys})
+                last_ep = int(args.tau) - 1
+                local_solver.epoch_begin_hook = (lambda m, e, c=collector, le=last_ep: c.activate() if e == le else None)
+                if curv is not None and fisher_g:
+                    p0s = {k: fh.product(init[k]) for k in init}
+                    local_solver.grad_hook = curv.client_hook(pt, {k: v for k, v in p0s.items() if v is not None},
+                                                              fisher_g)
+                    bytes_fisher_down += sum((specs[k][0] + specs[k][1]) * 2 for k in fisher_g)
             _, loss, _ = local_solver.lora_tuning(model=model, ldr_train=loaders[i], args=args, client_index=len(deltas),
                                                   client_real_id=i, round=t, hete_group_id=g)
             local_solver.epoch_hook = None
             local_solver.grad_hook = None
+            local_solver.epoch_begin_hook = None
             if drift is not None:
                 drift.train_oracle(oracle_start, loaders[i], args, rng_start, o_ep)
                 drift.add_client(i, g, range(l), n_true[i], c_ep, o_ep)
@@ -350,10 +401,19 @@ def ffm_fedhera(args):
                 if k not in fac or fac[k][0].shape[0] == 0 or int(r_tot[k]) <= 0:
                     continue
                 p = fh.product(fac[k])
-                p0 = fh.product(init[k]) if k in init else None
+                p0 = (p0s[k] if p0s is not None and k in p0s else fh.product(init[k])) if k in init else None
                 d[k] = p - p0 if p0 is not None else p
                 bytes_up += (specs[k][0] + specs[k][1]) * int(r_tot[k]) * 4
             last_upload[i] = {k: fac[k] for k in d}
+            if collector is not None:
+                fz_i = collector.factors()
+                collector.remove()
+                if fisher_const:
+                    fz_i = {k: (torch.ones(specs[k][0], dtype=torch.float16), torch.ones(specs[k][1], dtype=torch.float16))
+                            for k in keys}
+                fz_i = {k: f for k, f in fz_i.items() if k in d}
+                bytes_fisher_up += fz.upload_bytes(fz_i)
+                fisher_up.append(fz_i)
             deltas.append((i, d, {k: int(r_main[k]) for k in keys}))
             weights.append(n_true[i])
             if loss:
@@ -372,10 +432,24 @@ def ffm_fedhera(args):
         w = np.asarray(weights, dtype=np.float64)
         w = w / w.sum()
         contrib = {}
-        if fcfg['fedhera_agg'] == 'fedhera':
+        if fcfg['fedhera_agg'] == 'fedhera' and fcfg['fedhera_fisheragg']:   # CP-10d 0052 F2
+            for k in keys:
+                rows = [(wi, d[k], f.get(k)) for wi, (_, d, _), f in zip(w, deltas, fisher_up) if k in d]
+                if not rows:
+                    continue
+                fs, ws = [f for _, _, f in rows], [wi for wi, _, _ in rows]
+                a = None if any(f is None for f in fs) else fz.alphas(fs, ws, fcfg['fedhera_fisheragg_eps'])
+                if a is None:   # equal F_i (or a client without factors): FedHera's sum, in its order
+                    for wi, v, _ in rows:
+                        dense[k] = dense[k] + float(wi) * v
+                else:
+                    dense[k] = dense[k] + fz.merge(a, [v for _, v, _ in rows], ws).to(dense[k].dtype)
+        elif fcfg['fedhera_agg'] == 'fedhera':
             fedhera_server_update(dense, deltas, w, fcfg['server_momentum'], fcfg['server_lr'], momentum_buf,
                                   renorm=fcfg['fedhera_agg_renorm'], exclude_tail=fcfg['fedhera_agg_exclude_tail'])
         else:
+            if fcfg['fedhera_fisheragg']:   # CP-10d 0052 F2 + PRISM: the PRISM branch below runs on the rows alpha_i o Delta_i
+                deltas = fisher_prism_rows(deltas, w, fisher_up, keys, fcfg['fedhera_fisheragg_eps'])
             for k in keys:
                 rows = [(wi, d[k]) for wi, (_, d, rm) in zip(w, deltas) if k in d and rm[k] > 0]
                 contrib[k] = len(rows)
@@ -392,6 +466,8 @@ def ffm_fedhera(args):
             ntot = float(sum(n for n, _ in head_updates))
             for k in head_updates[0][1]:
                 head_state[k] = head_state[k] + sum((n / ntot) * u[k] for n, u in head_updates)
+        if fcfg['fisher'] and fcfg['fedhera_fcurv_mu'] > 0:   # CP-10d 0052: F_g for the next round's F1 term
+            fisher_g = fz.global_factors(fisher_up, weights)
         if fcfg['fedhera_atw']:
             dn = float(torch.sqrt(sum((v.float() ** 2).sum() for v in dense.values())))
             for i, f in last_upload.items():
@@ -431,7 +507,9 @@ def ffm_fedhera(args):
         elif do_test:
             test_acc, _ = on_copy(test_vit, net, dataset_test, args, t)
         val_acc = None
-        if holdout_set is not None:
+        if holdout_set is not None and ext:   # CP-10d 0052: the dataset's primary metric on the hold-out
+            val_acc, _ = stage_c.evaluate(copy.deepcopy(net), holdout_set, args, t)
+        elif holdout_set is not None:
             if cfg['prism_eval_stats']:
                 val_acc, val_stats = prism_eval(copy.deepcopy(net), holdout_set, args, t)
             else:
@@ -464,7 +542,10 @@ def ffm_fedhera(args):
             'update_norm': float(torch.sqrt(sum(((dense[k] - dense_before[k]).float() ** 2).sum() for k in keys))),
             'prism_contributors': contrib or None,
             'global_drift': None if drift_row is None else drift_row['global_drift'],
-            'times_s': times, **({'fedhera_d': d_row} if d_row is not None else {})})
+            'times_s': times, **({'fedhera_d': d_row} if d_row is not None else {}),
+            **({'fisher': {'bytes_up': int(bytes_fisher_up), 'bytes_down': int(bytes_fisher_down),
+                           'mb_up': bytes_fisher_up / 2 ** 20, 'mb_down': bytes_fisher_down / 2 ** 20,
+                           'modules_global': len(fisher_g)}} if fcfg['fisher'] else {})})
         if drift_row is not None:
             log.append('drift.jsonl', drift_row)
         log.append('timeline.jsonl', {'event': 'round_end', 'round': t, 't': time.time(), 'eval_s': times['eval']})

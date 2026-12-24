@@ -1,0 +1,3 @@
+_base_ : ['./cp10_fedhera_m2.yaml']
+# CP-10d 0052: 2 x the a-priori lr.
+local_lr: 0.001

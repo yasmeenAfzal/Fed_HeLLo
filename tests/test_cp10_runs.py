@@ -125,7 +125,8 @@ def test_planner_pins_model_caps_pack_and_lists_reruns(tmp_path):
         _paired_run(tmp_path, 'main', a, 1, 'NVIDIA RTX PRO 6000 Blackwell Server Edition')
     runs = load_runs([tmp_path / 'log'], verbose=False)
     conf = read_conf()
-    assert all(v[1] == 2 for v in conf.values())
+    # CP-10d 0052: the RTX PRO 6000 packs 3 per job, the L40 / L40S 2
+    assert {k: v[1] for k, v in conf.items()} == {'L40': 2, 'L40S': 2, 'RTX6000': 3}
     msgs = []
     cmds = plan(runs, [('main', 0), ('main', 1), ('budget_3_6_12', 0)],
                 ['fedhello', 'fedhello_fedavgm_m05', 'fedhello_fedavgm_m09', 'fedprism_s2'], True,
@@ -136,7 +137,7 @@ def test_planner_pins_model_caps_pack_and_lists_reruns(tmp_path):
     assert cmds[1].startswith('GPU=L40 SETTING=main SEED=0 ARMS=fedhello_fedavgm_m09 ')
     assert any(c.startswith('GPU=RTX6000 SETTING=main SEED=1 ') for c in cmds)
     assert any(c.startswith('GPU=L40S SETTING=budget_3_6_12 SEED=0 ') for c in cmds)  # no paired runs: alternation
-    assert all(len(c.split('ARMS=')[1].split()[0].split(':')) <= 2 for c in cmds)
+    assert all(len(c.split('ARMS=')[1].split()[0].split(':')) <= conf[c.split()[0][4:]][1] for c in cmds)
 
 
 def test_submit_cp10_dry_run_pins_model_and_refuses_mix(tmp_path):
